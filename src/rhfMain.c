@@ -408,6 +408,7 @@ char rhfMain(char mode, int seedValue) {
                                              RF_rTargetFactor,
                                              RF_rTargetFactorCount,
                                              RF_tLeafCount_,  
+                                             NULL,   
                                              NULL);  
           for(b = 1; b <= RF_ntree; b++) {
             RF_serialTreeIndex[b] = 0;
@@ -420,6 +421,7 @@ char rhfMain(char mode, int seedValue) {
           RF_stackCount = 0;
           RF_incomingAuxiliaryInfoList = NULL;
           stackDefinedOutputObjects(mode);
+          stackCOETreeSubjectFlags(mode);
           RF_auxDimConsts -> tLeafCount = RF_tLeafCount;
           uint ranChainCnt;
           ranChainCnt = RF_ntree;
@@ -431,41 +433,29 @@ char rhfMain(char mode, int seedValue) {
           randomGetChainB    = &randomGetChainParallelB;
           stackRandom(ranChainCnt, ranChainCnt, 0, 0);
           if (mode == RF_GROW) {
-            seedValueLC = abs(seedValue);
-            lcgenerator(&seedValueLC, TRUE);
+            seedValueLC = 0U - (uint) seedValue;
+            lcgeneratorWide(&seedValueLC, TRUE);
             for (b = 1; b <= ranChainCnt; b++) {
-              lcgenerator(&seedValueLC, FALSE);
-              lcgenerator(&seedValueLC, FALSE);
-              while(seedValueLC == 0) {
-                lcgenerator(&seedValueLC, FALSE);
-              }
-              randomSetChainA(b, -seedValueLC);
+              lcgeneratorWide(&seedValueLC, FALSE);
+              randomSetChainA(b, -(int) seedValueLC);
               if (RF_opt & OPT_SEED) {
                 RF_seed_[b] = randomGetChainA(b);
               }
             }
             for (b = 1; b <= ranChainCnt; b++) {
-              lcgenerator(&seedValueLC, FALSE);
-              lcgenerator(&seedValueLC, FALSE);
-              while(seedValueLC == 0) {
-                lcgenerator(&seedValueLC, FALSE);
-              }
-              randomSetChainB(b, -seedValueLC);
+              lcgeneratorWide(&seedValueLC, FALSE);
+              randomSetChainB(b, -(int) seedValueLC);
             }
           }  
           else {
             for (b = 1; b <= ranChainCnt; b++) {
               randomSetChainA(b , RF_seed_[b]);
             }
-            seedValueLC = abs(seedValue);
-            lcgenerator(&seedValueLC, TRUE);
+            seedValueLC = 0U - (uint) seedValue;
+            lcgeneratorWide(&seedValueLC, TRUE);
             for (b = 1; b <= ranChainCnt; b++) {
-              lcgenerator(&seedValueLC, FALSE);
-              lcgenerator(&seedValueLC, FALSE);
-              while(seedValueLC == 0) {
-                lcgenerator(&seedValueLC, FALSE);
-              }
-              randomSetChainB(b, -seedValueLC);
+              lcgeneratorWide(&seedValueLC, FALSE);
+              randomSetChainB(b, -(int) seedValueLC);
             }
           }
 #ifdef _OPENMP
@@ -527,6 +517,9 @@ char rhfMain(char mode, int seedValue) {
             uint supportedSubjectCount;
             uint optimizedTrimIndex;
             coeSubjCount = (mode == RF_PRED) ? SG_fsubjCount : RF_subjCount;
+            if (SG_optLocal & SG_OPT_COE_BLOCK) {
+              prepareCOEBlockSupport(mode, coeSubjCount);
+            }
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(RF_numThreads)
 #endif
@@ -610,10 +603,17 @@ char rhfMain(char mode, int seedValue) {
               calculateRiskRaw(mode);
             }
             finalizePathDomainOutputs(mode);
+            finalizeOrdinaryEnsembles(mode);
           }
           RF_totalNodeCount = 0;
           RF_totalTermCount = 0;
           for (b = 1; b <= RF_ntree; b++) {
+            if (RF_nodeCount[b] > UINT_MAX - RF_totalNodeCount) {
+              RF_nativeError("\nRF-SRC:  *** ERROR *** ");
+              RF_nativeError("\nRF-SRC:  Total forest node count exceeds the native limit of %u nodes.", UINT_MAX);
+              RF_nativeError("\nRF-SRC:  Reduce the number of trees or grow smaller trees.");
+              RF_nativeExit();
+            }
             RF_totalNodeCount += RF_nodeCount[b];
             RF_totalTermCount += RF_tLeafCount[b];
           }
@@ -720,6 +720,7 @@ char rhfMain(char mode, int seedValue) {
             unstackForestObjectsAuxOnlySGT();
           }
           freeAugmentationObjCommonGeneric(SG_augmObjCommon);
+          unstackCOETreeSubjectFlags(mode);
           unstackDefinedOutputObjects(mode);
           unstackRandom(ranChainCnt, ranChainCnt, 0, 0);
 #ifdef _OPENMP

@@ -193,7 +193,7 @@
   }
   t.start <- proc.time()[3L]
   if (isTRUE(verbose)) {
-    message("[varpro.cache.rhf] precomputing window-local rule statistics")
+    cat("[varpro.cache.rhf] precomputing window-local rule statistics", "\n", sep = "")
   }
   y.has.na <- anyNA(y)
   branch.id <- .rhf_base_branch_id(strength = strength,
@@ -245,10 +245,10 @@
     )
   }
   if (isTRUE(verbose)) {
-    message("[varpro.cache.rhf] rule-window statistics ready: ",
+    cat("[varpro.cache.rhf] rule-window statistics ready: ",
             n.base, " rules x ", K, " windows",
             ", elapsed ",
-            .rhf_format_elapsed(proc.time()[3L] - t.start))
+            .rhf_format_elapsed(proc.time()[3L] - t.start), "\n", sep = "")
   }
   list(
     keep = keep,

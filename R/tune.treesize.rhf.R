@@ -172,6 +172,7 @@ tune.treesize.rhf <- function(formula, data,
   ## Only used when perf = "iAUC"
   iauc.cache       <- if (perf == "iAUC") new.env(parent = emptyenv()) else NULL
   iauc.se.cache    <- if (perf == "iAUC") new.env(parent = emptyenv()) else NULL
+  ## Keep error messages internal for the all-candidates-failed diagnostic.
   iauc.error.cache <- if (perf == "iAUC") new.env(parent = emptyenv()) else NULL
   ## ---- helper to evaluate a single treesize
   eval.one <- function(ts) {
@@ -182,9 +183,9 @@ tune.treesize.rhf <- function(formula, data,
       r <- get(key, envir = risk.cache, inherits = FALSE)
       if (isTRUE(verbose)) {
         if (perf == "risk") {
-          message(sprintf("treesize = %d   OOB risk (criterion) = %.6f (cached)", ts, r))
+          cat(sprintf("treesize = %d   OOB risk (criterion) = %.6f (cached)", ts, r), "\n", sep = "")
         } else {
-          message(sprintf("treesize = %d   1 - iAUC.uno (criterion) = %.6f (cached)", ts, r))
+          cat(sprintf("treesize = %d   1 - iAUC.uno (criterion) = %.6f (cached)", ts, r), "\n", sep = "")
         }
       }
       return(r)
@@ -215,7 +216,7 @@ tune.treesize.rhf <- function(formula, data,
       r <- mean(rsk[is.finite(rsk)], na.rm = TRUE)
       if (!is.finite(r)) r <- Inf
       if (isTRUE(verbose))
-        message(sprintf("treesize = %d   OOB risk (criterion) = %.6f", ts, r))
+        cat(sprintf("treesize = %d   OOB risk (criterion) = %.6f", ts, r), "\n", sep = "")
     } else { ## perf == "iAUC"
       args.auct <- auct.args
       if (is.null(args.auct)) args.auct <- list()
@@ -227,11 +228,11 @@ tune.treesize.rhf <- function(formula, data,
       if (inherits(auct.result, "error")) {
         auct.error <- conditionMessage(auct.result)
         if (isTRUE(verbose)) {
-          message(
+          cat(
             sprintf(
               "treesize = %d   auct.rhf() failed; treating criterion as +Inf\n  %s",
               ts, auct.error
-            )
+            ), "\n", sep = ""
           )
         }
         r <- Inf
@@ -250,11 +251,11 @@ tune.treesize.rhf <- function(formula, data,
         if (!is.numeric(iauc) || length(iauc) != 1L || !is.finite(iauc)) {
           auct.error <- "auct.rhf() returned a missing or non-finite scalar iAUC.uno."
           if (isTRUE(verbose)) {
-            message(
+            cat(
               sprintf(
                 "treesize = %d   iAUC.uno is non-finite; treating criterion as +Inf",
                 ts
-              )
+              ), "\n", sep = ""
             )
           }
           r <- Inf
@@ -263,8 +264,8 @@ tune.treesize.rhf <- function(formula, data,
           r <- 1 - iauc
           auct.error <- NA_character_
           if (isTRUE(verbose)) {
-            message(sprintf("treesize = %d   iAUC.uno = %.6f   criterion (1 - iAUC.uno) = %.6f",
-                            ts, iauc, r))
+            cat(sprintf("treesize = %d   iAUC.uno = %.6f   criterion (1 - iAUC.uno) = %.6f",
+                            ts, iauc, r), "\n", sep = "")
           }
           ## try to grab bootstrap SE if available
           se <- NA_real_
@@ -326,27 +327,8 @@ tune.treesize.rhf <- function(formula, data,
         },
         numeric(1)
       )
-      err <- vapply(
-        sizes,
-        function(k) {
-          key <- as.character(k)
-          if (!is.null(iauc.error.cache) &&
-              exists(key, envir = iauc.error.cache, inherits = FALSE)) {
-            value <- get(key, envir = iauc.error.cache, inherits = FALSE)
-            if (is.null(value) || !length(value)) {
-              NA_character_
-            } else {
-              as.character(value)[1L]
-            }
-          } else {
-            NA_character_
-          }
-        },
-        character(1L)
-      )
-      path$iAUC       <- iauc
-      path$iAUC.se    <- se
-      path$auct.error <- err
+      path$iAUC    <- iauc
+      path$iAUC.se <- se
     }
     path
   }
@@ -408,10 +390,13 @@ tune.treesize.rhf <- function(formula, data,
   path <- collect.path()
   if (!any(is.finite(path$risk))) {
     detail <- NULL
-    if ("auct.error" %in% names(path)) {
-      detail <- unique(path$auct.error[
-        !is.na(path$auct.error) & nzchar(path$auct.error)
-      ])
+    if (!is.null(iauc.error.cache)) {
+      detail <- vapply(
+        path$treesize,
+        function(k) get(as.character(k), envir = iauc.error.cache, inherits = FALSE),
+        character(1L)
+      )
+      detail <- unique(detail[!is.na(detail) & nzchar(detail)])
     }
     suffix <- if (length(detail)) {
       paste0(" First auct.rhf() error: ", detail[[1L]])
@@ -500,21 +485,8 @@ plot.tune.treesize.rhf <- function(x,
     if (is.null(ylab)) ylab <- "OOB iAUC.uno"
     if (is.null(main)) main <- "Tuning treesize by OOB iAUC"
     if (!any(is.finite(yy))) {
-      detail <- if ("auct.error" %in% names(path)) {
-        unique(path$auct.error[
-          !is.na(path$auct.error) & nzchar(path$auct.error)
-        ])
-      } else {
-        character(0L)
-      }
-      suffix <- if (length(detail)) {
-        paste0(" First auct.rhf() error: ", detail[[1L]])
-      } else {
-        ""
-      }
       stop(
         "No finite OOB iAUC values are available for plotting.",
-        suffix,
         call. = FALSE
       )
     }

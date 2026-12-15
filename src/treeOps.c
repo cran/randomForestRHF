@@ -82,7 +82,6 @@ void acquireTree(char mode, uint treeID) {
   for (i = 1; i <= nSize; i++) {
     rootBase -> allMembrIndx[i] = i;
   }
-  SG_bsfOrder = 0;
   if ( (RF_opt & OPT_BOOT_TYP1) || (RF_opt & OPT_BOOT_TYP2)) {
     bootMembrSize = RF_bootstrapSize;
   }
@@ -117,6 +116,12 @@ void acquireTree(char mode, uint treeID) {
       rootBase -> repMembrSizeAlloc = 0;
       for (i = 1; i <= bootMembrSize; i++) {
         k = bootMembrIndx[i];
+        if (RF_subjSlotCount[k] >= UINT_MAX - rootBase -> repMembrSizeAlloc) {
+          RF_nativeError("\nRF-SRC:  *** ERROR *** ");
+          RF_nativeError("\nRF-SRC:  Expanded bootstrap membership exceeds native indexing capacity in tree %u.", treeID);
+          RF_nativeError("\nRF-SRC:  Maximum supported bootstrap record count is %u.", UINT_MAX - 1U);
+          RF_nativeExit();
+        }
         rootBase -> repMembrSizeAlloc += RF_subjSlotCount[k];
       }
       rootBase -> repMembrIndx = uivector(1, rootBase -> repMembrSizeAlloc);
@@ -156,6 +161,12 @@ void acquireTree(char mode, uint treeID) {
       rootBase -> repMembrSizeAlloc = 0;
       for (i = 1; i <= bootMembrSize; i++) {
         k = bootMembrIndx[i];
+        if (RF_subjSlotCount[k] >= UINT_MAX - rootBase -> repMembrSizeAlloc) {
+          RF_nativeError("\nRF-SRC:  *** ERROR *** ");
+          RF_nativeError("\nRF-SRC:  Expanded bootstrap membership exceeds native indexing capacity in tree %u.", treeID);
+          RF_nativeError("\nRF-SRC:  Maximum supported bootstrap record count is %u.", UINT_MAX - 1U);
+          RF_nativeExit();
+        }
         rootBase -> repMembrSizeAlloc += RF_subjSlotCount[k];
       }
       rootBase -> repMembrIndx = uivector(1, rootBase -> repMembrSizeAlloc);
@@ -552,7 +563,7 @@ char forkAndUpdate (uint treeID, GreedyObj *greedyMembr, uint *leafCount, NodeBa
   rightBase -> allMembrSizeAlloc = allMembrSize;
   char *indicator = ((SplitInfoMax *) (parent -> splitInfoDerived)) -> indicator;
   char  polarity;
-  parent -> splitInfoDerived -> bsf = (++SG_bsfOrder);
+  parent -> splitInfoDerived -> bsf = *leafCount - 1;
   xArray = augmObjCommon -> xArray;
   for (i = 1; i <= allMembrSize; i++) {
     if (indicator[allMembrIndx[i]] == NEITHER) {

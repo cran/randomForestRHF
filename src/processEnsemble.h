@@ -28,4 +28,5 @@ char getPerfFlag (char mode, uint serialTreeID);
 void calculateRiskCore(char mode, char wMode, uint trimIndex, char coeOOBRiskPrecomputed);
 void calculateRiskRaw(char mode);
 void finalizePathDomainOutputs(char mode);
+void finalizeOrdinaryEnsembles(char mode);
 #endif

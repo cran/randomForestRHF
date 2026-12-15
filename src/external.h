@@ -29,6 +29,10 @@ extern double   *SG_oobEnsembleCHF_;
 extern double   *SG_fullEnsembleCHF_;
 extern double   *SG_oobEnsembleHRW_;
 extern double   *SG_fullEnsembleHRW_;
+extern double   *SG_fullEnsembleSRV_;
+extern double   *SG_oobEnsembleSRV_;
+extern double  **SG_fullEnsembleSRVptr;
+extern double  **SG_oobEnsembleSRVptr;
 extern uint     *SG_ensembleID_;
 extern uint   *SG_termHazardTimeIndex_;
 extern uint   *SG_termHazardTimeCount_;
@@ -135,7 +139,6 @@ extern uint     SG_coeTrimSize;
 extern uint     SG_coeTrimIndex;
 extern uint    *SG_coeTrimIndex_;
 extern double  *SG_coeTrimRiskOOB_;
-extern uint     SG_bsfOrder;
 extern double (*updateBetaGeneric) (uint,
                              uint,
                              double,

@@ -179,6 +179,15 @@ smoothed.hazard.rhf <- function(
   family <- match.arg(family, choices = c("gaussian", "symmetric"))
   time <- as.numeric(o$time.interest)
   if (length(time) < 1L) stop("Missing/empty o$time.interest")
+  input.info <- o$input.info
+  if (is.null(input.info) && !is.null(o$forest)) {
+    input.info <- o$forest$input.info
+  }
+  if (is.null(input.info) &&
+      !is.null(o$forest) && !is.null(o$forest$parms)) {
+    input.info <- o$forest$parms$input.info
+  }
+  right.censored <- identical(input.info$format, "right-censored")
   # output object: keep only what downstream tools typically need
   out <- list(
     id = o$id,
@@ -186,8 +195,9 @@ smoothed.hazard.rhf <- function(
     yvar = o$yvar,
     time.interest = time
   )
-  ## set the target: oob,inbag, test
-  if (inherits(o, "predict")) {
+  ## Restore and new-data predictions share class 'predict'.
+  ## Select test curves only when a test hazard matrix is available.
+  if (!is.null(o$hazard.test)) {
     target <- "test"
   }
   else {
@@ -195,7 +205,16 @@ smoothed.hazard.rhf <- function(
   }
   do_oob   <- target %in% c("oob", "both")
   do_inbag <- target %in% c("inbag", "both")
-  do_test  <- identical(target, "test")  
+  do_test  <- identical(target, "test")
+  ## Keep direct ordinary KM and NA for the requested ensemble.
+  if (right.censored) {
+    out$input.info <- input.info
+    targets <- c("oob", "inbag", "test")[c(do_oob, do_inbag, do_test)]
+    for (flavor in targets) {
+      fields <- paste0(c("chf.", "surv."), flavor)
+      out[fields] <- lapply(fields, function(field) o[[field]])
+    }
+  }
   if (method == "loess") {
     if (do_oob) {
       H <- .rhf_get_hazard_matrix(o, "oob")
@@ -207,8 +226,10 @@ smoothed.hazard.rhf <- function(
       )
       Hs <- pmax(exp(Zs) - eps, 0)
       out$hazard.oob <- Hs
-      out$chf.oob <- .rhf_chf_from_hazard(Hs, time)
-      if (trace) message("smoothed oob hazard via loess")
+      if (!right.censored) {
+        out$chf.oob <- .rhf_chf_from_hazard(Hs, time)
+      }
+      if (trace) cat("smoothed oob hazard via loess", "\n", sep = "")
     }
     if (do_inbag) {
       H <- .rhf_get_hazard_matrix(o, "inbag")
@@ -220,8 +241,10 @@ smoothed.hazard.rhf <- function(
       )
       Hs <- pmax(exp(Zs) - eps, 0)
       out$hazard.inbag <- Hs
-      out$chf.inbag <- .rhf_chf_from_hazard(Hs, time)
-      if (trace) message("smoothed inbag hazard via loess")
+      if (!right.censored) {
+        out$chf.inbag <- .rhf_chf_from_hazard(Hs, time)
+      }
+      if (trace) cat("smoothed inbag hazard via loess", "\n", sep = "")
     }
     if (do_test) {
       H <- .rhf_get_hazard_matrix(o, "test")
@@ -233,28 +256,42 @@ smoothed.hazard.rhf <- function(
       )
       Hs <- pmax(exp(Zs) - eps, 0)
       out$hazard.test <- Hs
-      out$chf.test <- .rhf_chf_from_hazard(Hs, time)
-      if (trace) message("smoothed test hazard via loess")
+      if (!right.censored) {
+        out$chf.test <- .rhf_chf_from_hazard(Hs, time)
+      }
+      if (trace) cat("smoothed test hazard via loess", "\n", sep = "")
     }
     class(out) <- c("smoothed.hazard.rhf", "rhf")
     return(out)
   }
   # method == 'median.loess'
   if (do_test) {
-    if (trace) message("computing TEST median log-hazards across trees via C")
-    med <- .rhf_loghazard_median_tree(o, target = "test", eps = eps)  # you add this mode
+    if (trace) cat("computing TEST median log-hazards across trees via C", "\n", sep = "")
+    median.object <- o
+    if (right.censored && is.null(o$yvar)) {
+      ## Fixed ordinary covariates span the fitted grid without test outcomes.
+      ## Supply intervals only to the native smoother; out$yvar stays NULL.
+      median.object$yvar <- cbind(
+        start = rep(0, length(o$id)),
+        stop = rep(max(time), length(o$id))
+      )
+    }
+    med <- .rhf_loghazard_median_tree(median.object, target = "test", eps = eps)
     Z <- med$loghazard.test
     Zs <- .rhf_smooth_loghazard_matrix(Z, time, span, degree, family,
                                        suppress.warnings = suppress.warnings)
     Hs <- pmax(exp(Zs) - eps, 0)
     out$hazard.test <- Hs
-    out$chf.test    <- .rhf_chf_from_hazard(Hs, time)
-    if (trace) message("smoothed test hazard via median(loghazard) + loess")
+    if (!right.censored) {
+      out$chf.test    <- .rhf_chf_from_hazard(Hs, time)
+    }
+    if (trace) cat("smoothed test hazard via median(loghazard) + loess", "\n", sep = "")
+    class(out) <- c("smoothed.hazard.rhf", "rhf")
     return(out)  # optional, but keeps logic simple
   }
   else {
     # existing training path unchanged:
-    if (trace) message("computing train median log-hazards across trees via C")
+    if (trace) cat("computing train median log-hazards across trees via C", "\n", sep = "")
       # Compute only the requested target (oob or inbag) for speed
       medTarget <- if (target == "both") "both" else if (do_oob) "oob" else "inbag"
       med <- .rhf_loghazard_median_tree(o, target = medTarget, eps = eps)
@@ -267,8 +304,10 @@ smoothed.hazard.rhf <- function(
         )
         Hs <- pmax(exp(Zs) - eps, 0)
         out$hazard.oob <- Hs
-        out$chf.oob <- .rhf_chf_from_hazard(Hs, time)
-        if (trace) message("smoothed oob hazard via median(loghazard) + loess")
+        if (!right.censored) {
+          out$chf.oob <- .rhf_chf_from_hazard(Hs, time)
+        }
+        if (trace) cat("smoothed oob hazard via median(loghazard) + loess", "\n", sep = "")
     }
     if (do_inbag) {
         Z <- med$loghazard.inbag
@@ -279,8 +318,10 @@ smoothed.hazard.rhf <- function(
         )
         Hs <- pmax(exp(Zs) - eps, 0)
         out$hazard.inbag <- Hs
-        out$chf.inbag <- .rhf_chf_from_hazard(Hs, time)
-        if (trace) message("smoothed inbag hazard via median(loghazard) + loess")
+        if (!right.censored) {
+          out$chf.inbag <- .rhf_chf_from_hazard(Hs, time)
+        }
+        if (trace) cat("smoothed inbag hazard via median(loghazard) + loess", "\n", sep = "")
     }
     class(out) <- c("smoothed.hazard.rhf", "rhf")
     return(out)

@@ -773,6 +773,93 @@ static void finalizePathDomainTarget(uint     subjIndex,
     }
   }
 }
+static void finalizeOrdinaryCurveTarget(char mode,
+                                        char oobFlag,
+                                        uint subjCount,
+                                        double **ensembleCHFptr,
+                                        double **ensembleSRVptr) {
+  LeafLinkedObj *leaf;
+  Terminal *term;
+  uint *memberIndex, *subjIn, *subjMap, *treeCount;
+  uint b, treeID, memberCount, i, k, subj;
+  subjIn = (mode == RF_PRED) ? SG_fsubjIn : RF_subjIn;
+  subjMap = (mode == RF_PRED) ? SG_fsubjMap : RF_subjMap;
+  treeCount = uivector(1, subjCount);
+  for (i = 1; i <= subjCount; i++) {
+    treeCount[i] = 0;
+    for (k = 1; k <= RF_sortedTimeInterestSize; k++) {
+      ensembleCHFptr[k][i] = 0.0;
+      ensembleSRVptr[k][i] = 0.0;
+    }
+  }
+  for (b = 1; b <= RF_getTreeCount; b++) {
+    treeID = RF_getTreeIndex[b];
+    if (RF_leafLinkedObjHead[treeID] == NULL) {
+      continue;
+    }
+    leaf = RF_leafLinkedObjHead[treeID] -> fwdLink;
+    while (leaf != NULL) {
+      term = (Terminal *) leaf -> termPtr;
+      if (mode == RF_PRED) {
+        memberCount = term -> tstMembrCount;
+        memberIndex = term -> tstMembrIndx;
+      }
+      else if (oobFlag) {
+        memberCount = term -> oobMembrCount;
+        memberIndex = term -> oobMembrIndx;
+      }
+      else {
+        memberCount = term -> ibgMembrCount;
+        memberIndex = term -> ibgMembrIndx;
+      }
+      for (i = 1; i <= memberCount; i++) {
+        subj = subjMap[subjIn[memberIndex[i]]];
+        treeCount[subj]++;
+        for (k = 1; k <= RF_sortedTimeInterestSize; k++) {
+          ensembleCHFptr[k][subj] +=
+            leaf -> termPtr -> survivalBase -> nelsonAalen[k];
+          ensembleSRVptr[k][subj] +=
+            leaf -> termPtr -> survivalBase -> survival[k];
+        }
+      }
+      leaf = leaf -> fwdLink;
+    }
+  }
+  for (i = 1; i <= subjCount; i++) {
+    for (k = 1; k <= RF_sortedTimeInterestSize; k++) {
+      if (treeCount[i] > 0) {
+        ensembleCHFptr[k][i] /= treeCount[i];
+        ensembleSRVptr[k][i] /= treeCount[i];
+      }
+      else {
+        ensembleCHFptr[k][i] = RF_nativeNaN;
+        ensembleSRVptr[k][i] = RF_nativeNaN;
+      }
+    }
+  }
+  free_uivector(treeCount, 1, subjCount);
+}
+void finalizeOrdinaryEnsembles(char mode) {
+  if (!(SG_optLocal & SG_OPT_RIGHT_CENS)) {
+    return;
+  }
+  if (mode == RF_PRED) {
+    if (RF_opt & OPT_FENS) {
+      finalizeOrdinaryCurveTarget(mode, FALSE, SG_fsubjCount,
+                                  SG_fullEnsembleCHFptr, SG_fullEnsembleSRVptr);
+    }
+  }
+  else if ((mode == RF_GROW) || (mode == RF_REST)) {
+    if (RF_opt & OPT_IENS) {
+      finalizeOrdinaryCurveTarget(mode, FALSE, RF_subjCount,
+                                  SG_fullEnsembleCHFptr, SG_fullEnsembleSRVptr);
+    }
+    if (RF_opt & OPT_OENS) {
+      finalizeOrdinaryCurveTarget(mode, TRUE, RF_subjCount,
+                                  SG_oobEnsembleCHFptr, SG_oobEnsembleSRVptr);
+    }
+  }
+}
 void finalizePathDomainOutputs(char mode) {
   char fullFlag;
   char oobFlag;

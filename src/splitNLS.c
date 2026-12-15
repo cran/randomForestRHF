@@ -375,8 +375,9 @@ void stackAndGetSplitSurv(uint      treeID,
                           uint  **rightAtRisk) {
   uint *repMembrIndx = parent -> repMembrIndx;
   uint  repMembrSize = parent -> repMembrSize;
-  *eventTimeCount = uivector(1, RF_masterTimeSize);
-  *eventTimeIndex = uivector(1, RF_masterTimeSize);
+  uint eventTimeCapacity = (repMembrSize > 0) ? repMembrSize : 1;
+  *eventTimeCount = uivector(1, eventTimeCapacity);
+  *eventTimeIndex = uivector(1, eventTimeCapacity);
   *eventTimeSize = getEventTime(treeID,
                                 parent,
                                 repMembrIndx,
@@ -413,8 +414,9 @@ void unstackSplitSurv(uint      treeID,
                       uint *leftAtRisk,
                       uint *rightEvent,
                       uint *rightAtRisk) {
-  free_uivector(eventTimeCount, 1, RF_masterTimeSize);
-  free_uivector(eventTimeIndex, 1, RF_masterTimeSize);
+  uint eventTimeCapacity = (parent -> repMembrSize > 0) ? parent -> repMembrSize : 1;
+  free_uivector(eventTimeCount, 1, eventTimeCapacity);
+  free_uivector(eventTimeIndex, 1, eventTimeCapacity);
   unstackSplitEventAndRisk(treeID,
                            parent,
                            eventTimeSize,
@@ -432,19 +434,22 @@ uint getEventTime(uint      treeID,
                   uint   *eventTimeCount,
                   uint   *eventTimeIndex) {
   uint i;
-  uint eventTimeSize;
-  eventTimeSize = 0;
-  for (i=1; i <= RF_masterTimeSize; i++) {
-    eventTimeCount[i] = 0;
-  }
+  uint eventTimeSize, eventCount;
+  eventCount = 0;
   for (i = 1; i <= repMembrSize; i++) {
     if (RF_status[treeID][ repMembrIndx[i] ] > 0) {
-      eventTimeCount[RF_masterTimeIndex[treeID][ repMembrIndx[i] ]] ++;
+      eventTimeIndex[++eventCount] = RF_masterTimeIndex[treeID][ repMembrIndx[i] ];
     }
   }
-  for (i=1; i <= RF_masterTimeSize; i++) {
-    if (eventTimeCount[i] > 0) {
-      eventTimeIndex[++eventTimeSize] = i;
+  hpsortui(eventTimeIndex, eventCount);
+  eventTimeSize = 0;
+  for (i = 1; i <= eventCount; i++) {
+    if ((eventTimeSize == 0) || (eventTimeIndex[i] != eventTimeIndex[eventTimeSize])) {
+      eventTimeIndex[++eventTimeSize] = eventTimeIndex[i];
+      eventTimeCount[eventTimeSize] = 1;
+    }
+    else {
+      eventTimeCount[eventTimeSize] ++;
     }
   }
   return (eventTimeSize);
@@ -498,13 +503,31 @@ void getSplitEventAndRisk(uint      treeID,
                           uint   *parentEvent,
                           uint   *parentAtRisk) {
   uint i, j;
+  uint low, high, mid, stopTimeIndex;
   for (i = 1; i <= eventTimeSize; i++) {
     parentAtRisk[i] = 0;
-    parentEvent[i]  = eventTimeCount[eventTimeIndex[i]];
+    parentEvent[i]  = eventTimeCount[i];
+  }
+  if (eventTimeSize > 0) {
     for (j = 1; j <= repMembrSize; j++) {
-      if (eventTimeIndex[i] <= RF_masterTimeIndex[treeID][ repMembrIndx[j] ]) {
-        parentAtRisk[i] ++;
+      stopTimeIndex = RF_masterTimeIndex[treeID][ repMembrIndx[j] ];
+      low = 0;
+      high = eventTimeSize;
+      while (low < high) {
+        mid = low + (high - low) / 2 + 1;
+        if (eventTimeIndex[mid] <= stopTimeIndex) {
+          low = mid;
+        }
+        else {
+          high = mid - 1;
+        }
       }
+      if (low > 0) {
+        parentAtRisk[low] ++;
+      }
+    }
+    for (i = eventTimeSize; i > 1; i--) {
+      parentAtRisk[i - 1] += parentAtRisk[i];
     }
   }
 }
@@ -538,8 +561,9 @@ void initializeRiskRaw(uint treeID, Node *parent) {
   uint *parentAtRisk;  
   repMembrIndx = ((NodeBase *) parent) -> repMembrIndx;
   repMembrSize = ((NodeBase *) parent) -> repMembrSize;
-  eventTimeCount = uivector(1, RF_masterTimeSize);
-  eventTimeIndex = uivector(1, RF_masterTimeSize);
+  uint eventTimeCapacity = (repMembrSize > 0) ? repMembrSize : 1;
+  eventTimeCount = uivector(1, eventTimeCapacity);
+  eventTimeIndex = uivector(1, eventTimeCapacity);
   eventTimeSize = getEventTime(treeID,
                                (NodeBase *) parent,
                                repMembrIndx,
@@ -563,8 +587,8 @@ void initializeRiskRaw(uint treeID, Node *parent) {
     free_uivector(parentEvent, 1, eventTimeSize);
     free_uivector(parentAtRisk, 1, eventTimeSize);
   }
-  free_uivector(eventTimeCount, 1, RF_masterTimeSize);
-  free_uivector(eventTimeIndex, 1, RF_masterTimeSize);
+  free_uivector(eventTimeCount, 1, eventTimeCapacity);
+  free_uivector(eventTimeIndex, 1, eventTimeCapacity);
 }
 void saveRiskRaw(uint treeID, Node *parent, double phi) {
   parent -> phi= phi;

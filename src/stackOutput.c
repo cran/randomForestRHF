@@ -19,7 +19,9 @@
 #include "shared/stackAuxiliaryInfo.h"
 void stackDefinedOutputObjects(char mode) {
   uint  sexpIdentity;
-  uint localSize;
+  ulong localSize;
+  ulong localSizeLong;
+  ulong offset;
   uint  subjSize, obsSize;
   uint  membershipObsSize;
   double **ensembleDen;
@@ -42,6 +44,12 @@ void stackDefinedOutputObjects(char mode) {
   char oobFlag, fullFlag;
   uint i, j, k;
   sexpIdentity = 0;
+  SG_fullEnsembleSRV_ = SG_oobEnsembleSRV_ = NULL;
+  SG_fullEnsembleSRVptr = SG_oobEnsembleSRVptr = NULL;
+  SG_coeHazardTreeIBG_ = SG_coeHazardTreeOOB_ = NULL;
+  SG_coeCHFTreeIBG_ = SG_coeCHFTreeOOB_ = NULL;
+  SG_coeHazardTreeIBG_ptr = SG_coeHazardTreeOOB_ptr = NULL;
+  SG_coeCHFTreeIBG_ptr = SG_coeCHFTreeOOB_ptr = NULL;
   if ((mode == RF_GROW) || (mode == RF_REST)) {
     if (RF_opt & OPT_LEAF) {
       RF_stackCount += 1;
@@ -52,10 +60,11 @@ void stackDefinedOutputObjects(char mode) {
       RF_stackCount += 2;
       if ( (SG_optLocal & SG_OPT_COE_AGG) != 0) {
         RF_stackCount += 4;
-        if ((RF_opt & OPT_IENS) || (RF_opt & OPT_FENS)) {
+        if (!(SG_optLocal & SG_OPT_COE_BLOCK) &&
+            ((RF_opt & OPT_IENS) || (RF_opt & OPT_FENS))) {
           RF_stackCount += 2;
         }
-        if (RF_opt & OPT_OENS) {
+        if (!(SG_optLocal & SG_OPT_COE_BLOCK) && (RF_opt & OPT_OENS)) {
           RF_stackCount += 2;
         }
       }
@@ -97,7 +106,7 @@ void stackDefinedOutputObjects(char mode) {
       RF_stackCount += 2; 
       if ( (SG_optLocal & SG_OPT_COE_AGG) != 0) {
         RF_stackCount += 4;
-        if (RF_opt & OPT_FENS) {
+        if (!(SG_optLocal & SG_OPT_COE_BLOCK) && (RF_opt & OPT_FENS)) {
           RF_stackCount += 2;
         }
       }
@@ -122,6 +131,15 @@ void stackDefinedOutputObjects(char mode) {
   }
   if (RF_optHigh & OPT_MEMB_USER) {
     RF_stackCount += 2;  
+  }
+  if (SG_optLocal & SG_OPT_RIGHT_CENS) {
+    if (((mode == RF_PRED) && (RF_opt & OPT_FENS)) ||
+        ((mode != RF_PRED) && (RF_opt & OPT_IENS))) {
+      RF_stackCount += 1;  
+    }
+    if ((mode != RF_PRED) && (RF_opt & OPT_OENS)) {
+      RF_stackCount += 1;  
+    }
   }
   RF_stackCount +=1;  
   initProtect(RF_stackCount);
@@ -151,6 +169,30 @@ void stackDefinedOutputObjects(char mode) {
       }
       break;
     }
+    if (SG_optLocal & SG_OPT_RIGHT_CENS) {
+      localSize = (ulong) RF_sortedTimeInterestSize * subjSize;
+      if (fullFlag) {
+        sexpIdentity = (mode == RF_PRED) ? SG_SURV_TST : SG_SURV_IBG;
+        SG_fullEnsembleSRV_ = (double *) stackAndProtect(
+          RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC,
+          sexpIdentity, localSize, RF_nativeNaN, SG_sexpStringOutgoing,
+          &SG_fullEnsembleSRVptr, 2,
+          (const AuxiliaryDimension[]) {
+            [1] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize},
+            [2] = {RF_AUX_DIM_FIXED, subjSize}
+          });
+      }
+      if (oobFlag) {
+        SG_oobEnsembleSRV_ = (double *) stackAndProtect(
+          RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC,
+          SG_SURV_OOB, localSize, RF_nativeNaN, SG_sexpStringOutgoing,
+          &SG_oobEnsembleSRVptr, 2,
+          (const AuxiliaryDimension[]) {
+            [1] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize},
+            [2] = {RF_AUX_DIM_FIXED, subjSize}
+          });
+      }
+    }
     sexpIdentity = SG_ENSB_ID;
     localSize = subjSize;
     SG_ensembleID_ = (uint*) stackAndProtect(RF_auxDimConsts,
@@ -163,7 +205,7 @@ void stackDefinedOutputObjects(char mode) {
                                              SG_sexpStringOutgoing,
                                              NULL,
                                              1,
-                                             localSize);
+                                             (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     SG_ensembleID_ --;
     sexpIdentity = SG_WCASE_LEFT_ABS;
     localSize = obsSize;
@@ -177,7 +219,7 @@ void stackDefinedOutputObjects(char mode) {
                                                      SG_sexpStringOutgoing,
                                                      NULL,
                                                      1,
-                                                     localSize);
+                                                     (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     SG_absWCaseTimeLeft_ --;
     sexpIdentity = SG_WCASE_RIGHT_ABS;
     localSize = obsSize;
@@ -191,7 +233,7 @@ void stackDefinedOutputObjects(char mode) {
                                                       SG_sexpStringOutgoing,
                                                       NULL,
                                                       1,
-                                                      localSize);
+                                                      (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     SG_absWCaseTimeRight_ --;
     while ((oobFlag == TRUE) || (fullFlag == TRUE)) {
       ensembleDen    = NULL;
@@ -250,8 +292,9 @@ void stackDefinedOutputObjects(char mode) {
       for (i = 1; i <= subjSize; i++) {
         (*ensembleDen)[i] = 0;
       }
-      (oobFlag == TRUE) ? (sexpIdentity = SG_HAZR_OOB) : ((fullFlag == TRUE) ? sexpIdentity = SG_HAZR_IBG : 0);
-      localSize = RF_sortedTimeInterestSize * subjSize;
+      sexpIdentity = oobFlag ? SG_HAZR_OOB :
+        ((mode == RF_PRED) ? SG_HAZR_TST : SG_HAZR_IBG);
+      localSize = (ulong) RF_sortedTimeInterestSize * subjSize;
       *ensembleKHZ = (double*) stackAndProtect(RF_auxDimConsts,
                                                mode,
                                                &RF_nativeIndex,
@@ -262,8 +305,10 @@ void stackDefinedOutputObjects(char mode) {
                                                SG_sexpStringOutgoing,
                                                ensembleKHZptr,
                                                2,
-                                               RF_sortedTimeInterestSize,
-                                               subjSize);
+                                               (const AuxiliaryDimension[]) {
+                                                 [1] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize},
+                                                 [2] = {RF_AUX_DIM_FIXED, subjSize}
+                                               });
       (*ensembleKHZnum) = (double **) new_vvector(1, RF_sortedTimeInterestSize, NRUTIL_DPTR);
       for (j = 1; j <= RF_sortedTimeInterestSize; j++) {
         (*ensembleKHZnum)[j] = dvector(1, subjSize);
@@ -271,8 +316,9 @@ void stackDefinedOutputObjects(char mode) {
           (*ensembleKHZnum)[j][k] = 0.0;
         }
       }
-      (oobFlag == TRUE) ? (sexpIdentity = SG_NLSN_OOB) : ((fullFlag == TRUE) ? sexpIdentity = SG_NLSN_IBG: 0);
-      localSize = RF_sortedTimeInterestSize * subjSize;
+      sexpIdentity = oobFlag ? SG_NLSN_OOB :
+        ((mode == RF_PRED) ? SG_NLSN_TST : SG_NLSN_IBG);
+      localSize = (ulong) RF_sortedTimeInterestSize * subjSize;
       *ensembleCHF = (double*) stackAndProtect(RF_auxDimConsts,
                                                mode,
                                                &RF_nativeIndex,
@@ -283,8 +329,10 @@ void stackDefinedOutputObjects(char mode) {
                                                SG_sexpStringOutgoing,
                                                ensembleCHFptr,
                                                2,
-                                               RF_sortedTimeInterestSize,
-                                               subjSize);
+                                               (const AuxiliaryDimension[]) {
+                                                 [1] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize},
+                                                 [2] = {RF_AUX_DIM_FIXED, subjSize}
+                                               });
       (*ensembleCHFnum) = (double **) new_vvector(1, RF_sortedTimeInterestSize, NRUTIL_DPTR);
       for (j = 1; j <= RF_sortedTimeInterestSize; j++) {
         (*ensembleCHFnum)[j] = dvector(1, subjSize);
@@ -293,7 +341,7 @@ void stackDefinedOutputObjects(char mode) {
         }
       }
       (oobFlag == TRUE) ? (sexpIdentity = SG_HAZR_RAW_OOB) : ((fullFlag == TRUE) ? sexpIdentity = SG_HAZR_RAW_IBG: 0);
-      localSize = RF_sortedTimeInterestSize * subjSize;
+      localSize = (ulong) RF_sortedTimeInterestSize * subjSize;
       *ensembleHRW = (double*) stackAndProtect(RF_auxDimConsts,
                                                mode,
                                                &RF_nativeIndex,
@@ -304,8 +352,10 @@ void stackDefinedOutputObjects(char mode) {
                                                SG_sexpStringOutgoing,
                                                ensembleHRWptr,
                                                2,
-                                               RF_sortedTimeInterestSize,
-                                               subjSize);
+                                               (const AuxiliaryDimension[]) {
+                                                 [1] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize},
+                                                 [2] = {RF_AUX_DIM_FIXED, subjSize}
+                                               });
       (*ensembleHRWnum) = (double **) new_vvector(1, RF_sortedTimeInterestSize, NRUTIL_DPTR);
       for (j = 1; j <= RF_sortedTimeInterestSize; j++) {
         (*ensembleHRWnum)[j] = dvector(1, subjSize);
@@ -325,7 +375,7 @@ void stackDefinedOutputObjects(char mode) {
                                              SG_sexpStringOutgoing,
                                              NULL,
                                              1,
-                                             localSize);
+                                             (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
       (*riskPtr) --;
       (oobFlag == TRUE) ? (sexpIdentity = SG_RISK_RAW_OOB) : ((fullFlag == TRUE) ? sexpIdentity = SG_RISK_RAW_IBG: 0);
       localSize = subjSize;
@@ -339,7 +389,7 @@ void stackDefinedOutputObjects(char mode) {
                                                 SG_sexpStringOutgoing,
                                                 NULL,
                                                 1,
-                                                localSize);
+                                                (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
       (*riskRawPtr) --;
       (oobFlag == TRUE) ? (sexpIdentity = SG_WCASE_OOB) : ((fullFlag == TRUE) ? sexpIdentity = SG_WCASE_IBG: 0);
       localSize = obsSize;
@@ -353,39 +403,51 @@ void stackDefinedOutputObjects(char mode) {
                                                        SG_sexpStringOutgoing,
                                                        NULL,
                                                        1,
-                                                       localSize);
+                                                       (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
       (*integralHazardPtr) --;
-      if ( (SG_optLocal & SG_OPT_COE_AGG) != 0) {
+      if ((SG_optLocal & SG_OPT_COE_AGG) &&
+          !(SG_optLocal & SG_OPT_COE_BLOCK)) {
         (oobFlag == TRUE) ? (sexpIdentity = SG_COE_HAZR_TREE_OOB) : ((fullFlag == TRUE) ? sexpIdentity = SG_COE_HAZR_TREE_IBG : 0);
-        localSize = RF_ntree * RF_sortedTimeInterestSize * subjSize;
+        if ((RF_sortedTimeInterestSize > 0) && (subjSize > 0) &&
+            ((ulong) RF_ntree > ((ulong) -1) / RF_sortedTimeInterestSize / subjSize)) {
+          RF_nativeError("\nRF-SRC:  *** ERROR *** ");
+          RF_nativeError("\nRF-SRC:  Per-tree curve length overflows the native length type.");
+          RF_nativeError("\nRF-SRC:  Trees: %u, time points: %u, subjects: %u.", RF_ntree, RF_sortedTimeInterestSize, subjSize);
+          RF_nativeExit();
+        }
+        localSizeLong = (ulong) RF_ntree * RF_sortedTimeInterestSize * subjSize;
         *coeHazardTree = (double*) stackAndProtect(RF_auxDimConsts,
                                                    mode,
                                                    &RF_nativeIndex,
                                                    NATIVE_TYPE_NUMERIC,
                                                    sexpIdentity,
-                                                   localSize,
+                                                   localSizeLong,
                                                    RF_nativeNaN,
                                                    SG_sexpStringOutgoing,
                                                    coeHazardTreePtr,
                                                    3,
-                                                   RF_ntree,
-                                                   RF_sortedTimeInterestSize,
-                                                   subjSize);
+                                                   (const AuxiliaryDimension[]) {
+                                                     [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                     [2] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize},
+                                                     [3] = {RF_AUX_DIM_FIXED, subjSize}
+                                                   });
         (oobFlag == TRUE) ? (sexpIdentity = SG_COE_CHF_TREE_OOB) : ((fullFlag == TRUE) ? sexpIdentity = SG_COE_CHF_TREE_IBG : 0);
-        localSize = RF_ntree * RF_sortedTimeInterestSize * subjSize;
+        localSizeLong = (ulong) RF_ntree * RF_sortedTimeInterestSize * subjSize;
         *coeCHFTree = (double*) stackAndProtect(RF_auxDimConsts,
                                                 mode,
                                                 &RF_nativeIndex,
                                                 NATIVE_TYPE_NUMERIC,
                                                 sexpIdentity,
-                                                localSize,
+                                                localSizeLong,
                                                 RF_nativeNaN,
                                                 SG_sexpStringOutgoing,
                                                 coeCHFTreePtr,
                                                 3,
-                                                RF_ntree,
-                                                RF_sortedTimeInterestSize,
-                                                subjSize);
+                                                (const AuxiliaryDimension[]) {
+                                                  [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                  [2] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize},
+                                                  [3] = {RF_AUX_DIM_FIXED, subjSize}
+                                                });
       }
       if (oobFlag == TRUE) {
         oobFlag = FALSE;
@@ -408,7 +470,7 @@ void stackDefinedOutputObjects(char mode) {
                                                         SG_sexpStringOutgoing,
                                                         NULL,
                                                         1,
-                                                        localSize);
+                                                        (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
       SG_termHazardTimeCount_ --;
       for (i = 1; i <= RF_observationSize; i++) {
         SG_termHazardTimeCount_[i] = SG_timeInterestIntervalCount[i];
@@ -427,12 +489,12 @@ void stackDefinedOutputObjects(char mode) {
                                                         SG_sexpStringOutgoing,
                                                         NULL,
                                                         1,
-                                                        localSize);
+                                                        (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
       SG_termHazardTimeIndex_ --;
-      k = 0;
+      offset = 0;
       for (i = 1; i <= RF_observationSize; i++) {
         for (j = 1; j <= SG_timeInterestIntervalCount[i]; j++) {
-          SG_termHazardTimeIndex_[++k] = SG_timeInterestIntervalIndex[i][j];
+          SG_termHazardTimeIndex_[++offset] = SG_timeInterestIntervalIndex[i][j];
         }
       }
     }
@@ -449,7 +511,7 @@ void stackDefinedOutputObjects(char mode) {
                                                           SG_sexpStringOutgoing,
                                                           NULL,
                                                           1,
-                                                          localSize);
+                                                          (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
         SG_termHazardTimeCount_ --;
         for (i = 1; i <= RF_fobservationSize; i++) {
           SG_termHazardTimeCount_[i] = SG_ftimeInterestIntervalCount[i];
@@ -468,12 +530,12 @@ void stackDefinedOutputObjects(char mode) {
                                                           SG_sexpStringOutgoing,
                                                           NULL,
                                                           1,
-                                                          localSize);
+                                                          (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
         SG_termHazardTimeIndex_ --;
-        k = 0;
+        offset = 0;
         for (i = 1; i <= RF_fobservationSize; i++) {
           for (j = 1; j <= SG_ftimeInterestIntervalCount[i]; j++) {
-            SG_termHazardTimeIndex_[++k] = SG_ftimeInterestIntervalIndex[i][j];
+            SG_termHazardTimeIndex_[++offset] = SG_ftimeInterestIntervalIndex[i][j];
           }
         }
       }
@@ -493,7 +555,7 @@ void stackDefinedOutputObjects(char mode) {
       SG_sexpStringOutgoing,
       NULL,
       1,
-      1);
+      (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, 1}});
     SG_coeTrimIndex_ --;
     SG_coeTrimIndex_[1] = SG_coeTrimIndex;
     if ((mode != RF_PRED) && (RF_opt & OPT_OENS)) {
@@ -508,7 +570,7 @@ void stackDefinedOutputObjects(char mode) {
         SG_sexpStringOutgoing,
         NULL,
         1,
-        SG_coeTrimSize);
+        (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, SG_coeTrimSize}});
       SG_coeTrimRiskOOB_ --;
     }
   }
@@ -524,7 +586,7 @@ void stackDefinedOutputObjects(char mode) {
                                              SG_sexpStringOutgoing,
                                              NULL,
                                              1,
-                                             localSize);
+                                             (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     RF_tLeafCount_ --;
     if (mode == RF_GROW) {
       RF_tLeafCount = RF_tLeafCount_;
@@ -547,7 +609,7 @@ void stackDefinedOutputObjects(char mode) {
                                       SG_sexpStringOutgoing,
                                       NULL,
                                       1,
-                                      localSize);
+                                      (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     RF_seed_ --;
     for (i = 1; i <= RF_ntree; i++) {
       RF_seed_[i] = -1;
@@ -564,23 +626,23 @@ void stackDefinedOutputObjects(char mode) {
                                             SG_sexpStringOutgoing,
                                             NULL,
                                             1,
-                                            1);
+                                            (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, 1}});
     RF_optLoGrow_ --;
     RF_optLoGrow_[1] = RF_optLoGrow = RF_opt;
   }
   if (RF_opt & OPT_EMPR_RISK) {
-    localSize = RF_ntree * SG_lotSize;
-    SG_ibg_tree_risk_  = (double*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_TREE_RISK_IBG, localSize, RF_nativeNaN, SG_sexpStringOutgoing, &SG_ibg_tree_risk_ptr, 2, RF_ntree, SG_lotSize);
-    SG_oob_tree_risk_  = (double*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_TREE_RISK_OOB, localSize, RF_nativeNaN, SG_sexpStringOutgoing, &SG_oob_tree_risk_ptr, 2, RF_ntree, SG_lotSize);
-    SG_ibg_tree_risk_raw_  = (double*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_TREE_RISK_RAW_IBG, localSize, RF_nativeNaN, SG_sexpStringOutgoing, &SG_ibg_tree_risk_raw_ptr, 2, RF_ntree, SG_lotSize);
-    SG_oob_tree_risk_raw_  = (double*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_TREE_RISK_RAW_OOB, localSize, RF_nativeNaN, SG_sexpStringOutgoing, &SG_oob_tree_risk_raw_ptr, 2, RF_ntree, SG_lotSize);
+    localSize = (ulong) RF_ntree * SG_lotSize;
+    SG_ibg_tree_risk_  = (double*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_TREE_RISK_IBG, localSize, RF_nativeNaN, SG_sexpStringOutgoing, &SG_ibg_tree_risk_ptr, 2, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, RF_ntree}, [2] = {RF_AUX_DIM_FIXED, SG_lotSize}});
+    SG_oob_tree_risk_  = (double*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_TREE_RISK_OOB, localSize, RF_nativeNaN, SG_sexpStringOutgoing, &SG_oob_tree_risk_ptr, 2, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, RF_ntree}, [2] = {RF_AUX_DIM_FIXED, SG_lotSize}});
+    SG_ibg_tree_risk_raw_  = (double*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_TREE_RISK_RAW_IBG, localSize, RF_nativeNaN, SG_sexpStringOutgoing, &SG_ibg_tree_risk_raw_ptr, 2, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, RF_ntree}, [2] = {RF_AUX_DIM_FIXED, SG_lotSize}});
+    SG_oob_tree_risk_raw_  = (double*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_TREE_RISK_RAW_OOB, localSize, RF_nativeNaN, SG_sexpStringOutgoing, &SG_oob_tree_risk_raw_ptr, 2, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, RF_ntree}, [2] = {RF_AUX_DIM_FIXED, SG_lotSize}});
   }
   if (RF_optHigh & OPT_MEMB_USER) {
     membershipObsSize = (mode == RF_PRED) ? RF_fobservationSize : RF_observationSize;
-    localSize = RF_ntree * membershipObsSize;
-    SG_MEMB_ID_ = (uint*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MEMB_ID, localSize, 0, SG_sexpStringOutgoing, &SG_MEMB_ID_ptr, 2, RF_ntree, membershipObsSize);
-    localSize = RF_ntree * RF_subjCount;
-    SG_BOOT_CT_ = (uint*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_BOOT_CT, localSize, 0, SG_sexpStringOutgoing, &SG_BOOT_CT_ptr, 2, RF_ntree, RF_subjCount);
+    localSize = (ulong) RF_ntree * membershipObsSize;
+    SG_MEMB_ID_ = (uint*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MEMB_ID, localSize, 0, SG_sexpStringOutgoing, &SG_MEMB_ID_ptr, 2, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, RF_ntree}, [2] = {RF_AUX_DIM_FIXED, membershipObsSize}});
+    localSize = (ulong) RF_ntree * RF_subjCount;
+    SG_BOOT_CT_ = (uint*) stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_BOOT_CT, localSize, 0, SG_sexpStringOutgoing, &SG_BOOT_CT_ptr, 2, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, RF_ntree}, [2] = {RF_AUX_DIM_FIXED, RF_subjCount}});
   }
   SG_bootstrapSizeCase = uivector(1, RF_ntree);
   SG_bootMembershipFlagCase = (char **) new_vvector(1, RF_ntree, NRUTIL_CPTR);
@@ -599,7 +661,7 @@ void stackDefinedOutputObjects(char mode) {
                                           SG_sexpStringOutgoing,
                                           NULL,
                                           1,
-                                          1);
+                                          (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, 1}});
   SG_cpuTime_ --;
 }
 void unstackDefinedOutputObjects(char mode) {
@@ -787,40 +849,40 @@ void stackForestObjectsOutput(char mode) {
     totalMWCPCount += SG_mwcpCT_ptr[treeID];
   }
   totalNodeCount = RF_totalNodeCount;
-  SG_treeID_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_TREE_ID,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
-  SG_nodeID_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_NODE_ID,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
-  SG_nodeSZ_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_NODE_SZ,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
-  SG_brnodeID_ =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_BR_NODE_ID, totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
-  SG_prnodeID_ =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_PR_NODE_ID, totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
+  SG_treeID_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_TREE_ID,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
+  SG_nodeID_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_NODE_ID,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
+  SG_nodeSZ_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_NODE_SZ,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
+  SG_brnodeID_ =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_BR_NODE_ID, totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
+  SG_prnodeID_ =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_PR_NODE_ID, totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
   SG_treeID_   --;
   SG_nodeID_   --;
   SG_nodeSZ_   --;
   SG_brnodeID_ --;
   SG_prnodeID_ --;
-  SG_parmID_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_PARM_ID,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
-  SG_contPT_   = (double*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_CONT_PT,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
-  SG_mwcpSZ_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MWCP_SZ,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
+  SG_parmID_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_PARM_ID,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
+  SG_contPT_   = (double*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_CONT_PT,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
+  SG_mwcpSZ_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MWCP_SZ,    totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
   if (totalMWCPCount > 0) {
-    SG_mwcpPT_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MWCP_PT,    totalMWCPCount, 0, SG_sexpStringOutgoing, NULL, 1, totalMWCPCount);
+    SG_mwcpPT_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MWCP_PT,    totalMWCPCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalMWCPCount}});
     SG_mwcpPT_  --;
   }
   else {
-    SG_mwcpPT_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MWCP_PT,    1, 0, SG_sexpStringOutgoing, NULL, 1, 1);
+    SG_mwcpPT_   =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MWCP_PT,    1, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, 1}});
   }
-  SG_mwcpCT_  =    (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MWCP_CT,    RF_ntree, 0, SG_sexpStringOutgoing, NULL, 1, RF_ntree);
-  SG_fsrecID_  =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_FS_REC_ID,  totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
+  SG_mwcpCT_  =    (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_MWCP_CT,    RF_ntree, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, RF_ntree}});
+  SG_fsrecID_  =   (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_FS_REC_ID,  totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
   SG_parmID_  --;
   SG_contPT_  --;
   SG_mwcpSZ_  --;
   SG_mwcpCT_  --;
   SG_fsrecID_ --;
-  SG_nodeStat_ = (double*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_NODE_STAT, totalNodeCount, RF_nativeNaN, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
+  SG_nodeStat_ = (double*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_NODE_STAT, totalNodeCount, RF_nativeNaN, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
   SG_nodeStat_ --;
-  SG_bsf_ = (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_BSF_ORD, totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
+  SG_bsf_ = (uint*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_INTEGER, SG_BSF_ORD, totalNodeCount, 0, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
   SG_bsf_ --;
-  SG_node_risk_ = (double*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_NODE_RISK, totalNodeCount, RF_nativeNaN, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
+  SG_node_risk_ = (double*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_NODE_RISK, totalNodeCount, RF_nativeNaN, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
   SG_node_risk_ --;
-  SG_node_risk_raw_ = (double*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_NODE_RISK_RAW, totalNodeCount, RF_nativeNaN, SG_sexpStringOutgoing, NULL, 1, totalNodeCount);
+  SG_node_risk_raw_ = (double*)  stackAndProtect(RF_auxDimConsts, mode, &RF_nativeIndex, NATIVE_TYPE_NUMERIC, SG_NODE_RISK_RAW, totalNodeCount, RF_nativeNaN, SG_sexpStringOutgoing, NULL, 1, (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, totalNodeCount}});
   SG_node_risk_raw_ --;
 }
 void writeForestObjectsOutput(char mode) {
@@ -898,7 +960,7 @@ void stackForestObjectsAuxOnlySGT(void) {
       RF_nativeError("\nRF-SRC:      treeID     nodeID ");
       RF_nativeError("\nRF-SRC:  %10d %10d \n", SG_treeID_[ui], SG_nodeID_[ui]);
       RF_nativeError("\nRF-SRC:  *** ERROR *** ");
-      RF_nativeError("\nRF-SRC:  Invalid forest input record at line:  %20lu", ui);
+      RF_nativeError("\nRF-SRC:  Invalid forest input record at line:  %20llu", (unsigned long long) ui);
       RF_nativeError("\nRF-SRC:  Please Contact Technical Support.");
       RF_nativeExit();
     }

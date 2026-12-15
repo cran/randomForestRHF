@@ -29,7 +29,7 @@ void stackTNQualitativeObjects(char     mode,
                                uint   **pOOB_SZ_,
                                uint   **pIBG_SZ_) {
   ulong localSize;
-  uint treeID;
+  uint b, treeID;
   if (RF_optHigh & OPT_TERM_OUTG) {
     localSize = RF_totalTermCount;
     *pSG_rmbrTNodeCT_ = (uint*) stackAndProtect(RF_auxDimConsts,
@@ -42,8 +42,10 @@ void stackTNQualitativeObjects(char     mode,
                                                 SG_sexpStringOutgoing,
                                                 pSG_rmbrTNodeCT_ptr,
                                                 2,
-                                                RF_ntree,
-                                                -2);
+                                                (const AuxiliaryDimension[]) {
+                                                  [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                  [2] = {RF_AUX_DIM_LEAF_COUNT, 0}
+                                                });
     *pSG_imbrTNodeCT_ = (uint*) stackAndProtect(RF_auxDimConsts,
                                                 mode,
                                                 &RF_nativeIndex,
@@ -54,8 +56,10 @@ void stackTNQualitativeObjects(char     mode,
                                                 SG_sexpStringOutgoing,
                                                 pSG_imbrTNodeCT_ptr,
                                                 2,
-                                                RF_ntree,
-                                                -2);
+                                                (const AuxiliaryDimension[]) {
+                                                  [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                  [2] = {RF_AUX_DIM_LEAF_COUNT, 0}
+                                                });
     *pSG_ombrTNodeCT_ = (uint*) stackAndProtect(RF_auxDimConsts,
                                                 mode,
                                                 &RF_nativeIndex,
@@ -66,10 +70,13 @@ void stackTNQualitativeObjects(char     mode,
                                                 SG_sexpStringOutgoing,
                                                 pSG_ombrTNodeCT_ptr,
                                                 2,
-                                                RF_ntree,
-                                                -2);
+                                                (const AuxiliaryDimension[]) {
+                                                  [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                  [2] = {RF_AUX_DIM_LEAF_COUNT, 0}
+                                                });
     localSize = 0;
-    for (treeID = 1; treeID <= RF_ntree; treeID++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       localSize += SG_bootstrapSizeCase[treeID];
     }
     *pSG_rmbrTNodeID_ = (uint*) stackAndProtect(RF_auxDimConsts,
@@ -82,10 +89,11 @@ void stackTNQualitativeObjects(char     mode,
                                                 SG_sexpStringOutgoing,
                                                 NULL,
                                                 1,
-                                                localSize);
+                                                (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     (*pSG_rmbrTNodeID_) --;
     localSize = 0;
-    for (treeID = 1; treeID <= RF_ntree; treeID++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       localSize += SG_ibgSizeCase[treeID];
     }
     *pSG_imbrTNodeID_ = (uint*) stackAndProtect(RF_auxDimConsts,
@@ -98,10 +106,11 @@ void stackTNQualitativeObjects(char     mode,
                                                 SG_sexpStringOutgoing,
                                                 NULL,
                                                 1,
-                                                localSize);
+                                                (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     (*pSG_imbrTNodeID_) --;
     localSize = 0;
-    for (treeID = 1; treeID <= RF_ntree; treeID++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       localSize += SG_oobSizeCase[treeID];
     }
     if (localSize > 0) {
@@ -115,7 +124,7 @@ void stackTNQualitativeObjects(char     mode,
                                                   SG_sexpStringOutgoing,
                                                   NULL,
                                                   1,
-                                                  localSize);
+                                                  (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
       (*pSG_ombrTNodeID_) --;
     }
     else {
@@ -133,7 +142,7 @@ void stackTNQualitativeObjects(char     mode,
                                                   SG_sexpStringOutgoing,
                                                   NULL,
                                                   1,
-                                                  localSize);
+                                                  (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
       (*pSG_ombrTNodeID_) --;
     }
     localSize = RF_ntree;
@@ -147,7 +156,7 @@ void stackTNQualitativeObjects(char     mode,
                                         SG_sexpStringOutgoing,
                                         NULL,
                                         1,
-                                        localSize);
+                                        (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     (*pOOB_SZ_) --;
     *pIBG_SZ_ = (uint*) stackAndProtect(RF_auxDimConsts,
                                         mode,
@@ -159,7 +168,7 @@ void stackTNQualitativeObjects(char     mode,
                                         SG_sexpStringOutgoing,
                                         NULL,
                                         1,
-                                        localSize);
+                                        (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     (*pIBG_SZ_) --;
   }
 }
@@ -172,7 +181,7 @@ void stackTNQualitativeObjectsForestPtr(char mode,
                                         uint ****pSG_ombrTNodeID_ptr) {
   TerminalBase *tTermBase;
   Terminal     *tTerm;
-  uint treeID;
+  uint b, treeID;
   uint termCount;
   ulong offsetID_rmbr, offsetID_imbr, offsetID_ombr;
   ulong localSize;
@@ -182,7 +191,8 @@ void stackTNQualitativeObjectsForestPtr(char mode,
     *pSG_rmbrTNodeID_ptr = (uint ***) new_vvector(1, RF_ntree, NRUTIL_UPTR2);
     offsetID_rmbr = 0; 
     localSize = 0;
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       termCount = RF_tLeafCount[treeID];
       (*pSG_rmbrTNodeID_ptr)[treeID] = (uint **) new_vvector(1, termCount, NRUTIL_UPTR);
       for (k = 1; k <= termCount; k++) {
@@ -196,14 +206,15 @@ void stackTNQualitativeObjectsForestPtr(char mode,
     if ((offsetID_rmbr) != localSize) {
       RF_nativeError("\nRF-SRC:  *** ERROR *** ");
       RF_nativeError("\nRF-SRC:  Inconsistent total rmbr count during aux qualitative pointering:  ") ;
-      RF_nativeError("\nRF-SRC:  Offset versus total was:  %10d, %10d", offsetID_rmbr, localSize);
+      RF_nativeError("\nRF-SRC:  Offset versus total was:  %10llu, %10llu", (unsigned long long) offsetID_rmbr, (unsigned long long) localSize);
       RF_nativeError("\nRF-SRC:  Please Contact Technical Support.");
       RF_nativeExit();
     }
     *pSG_imbrTNodeID_ptr = (uint ***) new_vvector(1, RF_ntree, NRUTIL_UPTR2);
     offsetID_imbr = 0; 
     localSize = 0;
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       termCount = RF_tLeafCount[treeID];
       (*pSG_imbrTNodeID_ptr)[treeID] = (uint **) new_vvector(1, termCount, NRUTIL_UPTR);
       for (k = 1; k <= termCount; k++) {
@@ -217,7 +228,7 @@ void stackTNQualitativeObjectsForestPtr(char mode,
     if ((offsetID_imbr) != localSize) {
       RF_nativeError("\nRF-SRC:  *** ERROR *** ");
       RF_nativeError("\nRF-SRC:  Inconsistent total imbr count during aux qualitative pointering:  ") ;
-      RF_nativeError("\nRF-SRC:  Offset versus total was:  %10d, %10d", offsetID_imbr, localSize);
+      RF_nativeError("\nRF-SRC:  Offset versus total was:  %10llu, %10llu", (unsigned long long) offsetID_imbr, (unsigned long long) localSize);
       RF_nativeError("\nRF-SRC:  Please Contact Technical Support.");
       RF_nativeExit();
     }
@@ -225,7 +236,8 @@ void stackTNQualitativeObjectsForestPtr(char mode,
       *pSG_ombrTNodeID_ptr = (uint ***) new_vvector(1, RF_ntree, NRUTIL_UPTR2);
       offsetID_ombr = 0;
       localSize = 0;
-      for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+      for (b = 1; b <= RF_getTreeCount; b++) {
+        treeID = RF_getTreeIndex[b];
         termCount = RF_tLeafCount[treeID];
         (*pSG_ombrTNodeID_ptr)[treeID] = (uint **) new_vvector(1, termCount, NRUTIL_UPTR);
         for (k = 1; k <= termCount; k++) {
@@ -239,7 +251,7 @@ void stackTNQualitativeObjectsForestPtr(char mode,
       if ((offsetID_ombr) != localSize) {
         RF_nativeError("\nRF-SRC:  *** ERROR *** ");
         RF_nativeError("\nRF-SRC:  Inconsistent total ombr count during aux qualitative pointering:  ");
-        RF_nativeError("\nRF-SRC:  Offset versus total was:  %10d, %10d", offsetID_ombr, localSize);
+        RF_nativeError("\nRF-SRC:  Offset versus total was:  %10llu, %10llu", (unsigned long long) offsetID_ombr, (unsigned long long) localSize);
         RF_nativeError("\nRF-SRC:  Please Contact Technical Support.");
         RF_nativeExit();
       }
@@ -250,10 +262,11 @@ void unstackTNQualitativeObjectsForestPtr(char mode,
                                           uint ***rmbrTNodeID_ptr,
                                           uint ***imbrTNodeID_ptr,
                                           uint ***ombrTNodeID_ptr) {
-  uint treeID;
+  uint b, treeID;
   uint termCount;
   if (RF_optHigh & OPT_TERM_OUTG) {
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       termCount = RF_tLeafCount[treeID];
       free_new_vvector(rmbrTNodeID_ptr[treeID], 1, termCount, NRUTIL_UPTR);
       free_new_vvector(imbrTNodeID_ptr[treeID], 1, termCount, NRUTIL_UPTR);
@@ -261,7 +274,8 @@ void unstackTNQualitativeObjectsForestPtr(char mode,
     free_new_vvector(rmbrTNodeID_ptr, 1, RF_ntree, NRUTIL_UPTR2);
     free_new_vvector(imbrTNodeID_ptr, 1, RF_ntree, NRUTIL_UPTR2);
     if (RF_opt & OPT_OENS) {
-      for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+      for (b = 1; b <= RF_getTreeCount; b++) {
+        treeID = RF_getTreeIndex[b];
         termCount = RF_tLeafCount[treeID];
         free_new_vvector(ombrTNodeID_ptr[treeID], 1, termCount, NRUTIL_UPTR);
       }
@@ -283,10 +297,11 @@ void writeTNQualitativeObjectsOutput(char mode,
                                      uint   *OOB_SZ,
                                      uint   *IBG_SZ) {
   Terminal *tTerm;
-  uint treeID;
+  uint b, treeID;
   uint j, k;
   if (RF_optHigh & OPT_TERM_OUTG) {
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       for (k = 1; k <= RF_tLeafCount[treeID]; k++) {
         tTerm = (Terminal *) RF_tTermList[treeID][k];
         rmbrTNodeCT[treeID][k] = tTerm -> repMembrCount;
@@ -300,7 +315,8 @@ void writeTNQualitativeObjectsOutput(char mode,
       }
     }
     if (RF_opt & OPT_OENS) {
-      for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+      for (b = 1; b <= RF_getTreeCount; b++) {
+        treeID = RF_getTreeIndex[b];
         for (k = 1; k <= RF_tLeafCount[treeID]; k++) {
           tTerm = (Terminal *) RF_tTermList[treeID][k];
           ombrTNodeCT[treeID][k] = tTerm -> oobMembrCount;
@@ -310,7 +326,8 @@ void writeTNQualitativeObjectsOutput(char mode,
         }
       }
     }
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       OOB_SZ[treeID] = oobSizeCase[treeID];
       IBG_SZ[treeID] = ibgSizeCase[treeID];
     }
@@ -348,7 +365,7 @@ void stackTNQuantitativeObjects(char mode,
                                 double ****pSG_termNelsonAalen_ptr,
                                 double ****pSG_termHazard_ptr) {
   ulong localSize;
-  uint tnDimOne;
+  ulong tnDimOne;
   if (RF_optHigh & OPT_TERM_OUTG) {
     tnDimOne = RF_totalTermCount;
     localSize = (ulong) tnDimOne * RF_sortedTimeInterestSize;
@@ -362,9 +379,11 @@ void stackTNQuantitativeObjects(char mode,
                                                       SG_sexpStringOutgoing,
                                                       pSG_termNelsonAalen_ptr,
                                                       3,
-                                                      RF_ntree,
-                                                      -2,
-                                                      RF_sortedTimeInterestSize);
+                                                      (const AuxiliaryDimension[]) {
+                                                        [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                        [2] = {RF_AUX_DIM_LEAF_COUNT, 0},
+                                                        [3] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize}
+                                                      });
     *pSG_termHazard_ = (double*) stackAndProtect(RF_auxDimConsts,
                                                  mode,
                                                  &RF_nativeIndex,
@@ -375,9 +394,11 @@ void stackTNQuantitativeObjects(char mode,
                                                  SG_sexpStringOutgoing,
                                                  pSG_termHazard_ptr,
                                                  3,
-                                                 RF_ntree,
-                                                 -2,
-                                                 RF_sortedTimeInterestSize);
+                                                 (const AuxiliaryDimension[]) {
+                                                   [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                   [2] = {RF_AUX_DIM_LEAF_COUNT, 0},
+                                                   [3] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize}
+                                                 });
   }
 }
 void writeTNQuantitativeObjectsOutput(char mode,
@@ -385,10 +406,11 @@ void writeTNQuantitativeObjectsOutput(char mode,
                                       double ***termHazardPtr) {
   TerminalBase *tTermBase;
   TerminalSurvival *sTerm;
-  uint treeID;
+  uint b, treeID;
   uint j, k;
   if (RF_optHigh & OPT_TERM_OUTG) {
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       for (k = 1; k <= RF_tLeafCount[treeID]; k++) {
         tTermBase = RF_tTermList[treeID][k];
         sTerm = tTermBase -> survivalBase;
@@ -424,9 +446,11 @@ void stackTNNodeTimeObjects(char mode,
                                             SG_sexpStringOutgoing,
                                             pSG_nodeU_ptr,
                                             3,
-                                            RF_ntree,
-                                            -2,
-                                            RF_sortedTimeInterestSize);
+                                            (const AuxiliaryDimension[]) {
+                                              [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                              [2] = {RF_AUX_DIM_LEAF_COUNT, 0},
+                                              [3] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize}
+                                            });
     *pSG_nodeV_ = (double*) stackAndProtect(RF_auxDimConsts,
                                             mode,
                                             &RF_nativeIndex,
@@ -437,9 +461,11 @@ void stackTNNodeTimeObjects(char mode,
                                             SG_sexpStringOutgoing,
                                             pSG_nodeV_ptr,
                                             3,
-                                            RF_ntree,
-                                            -2,
-                                            RF_sortedTimeInterestSize);
+                                            (const AuxiliaryDimension[]) {
+                                              [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                              [2] = {RF_AUX_DIM_LEAF_COUNT, 0},
+                                              [3] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize}
+                                            });
     *pSG_nodeCOE_ = (double*) stackAndProtect(RF_auxDimConsts,
                                               mode,
                                               &RF_nativeIndex,
@@ -450,9 +476,11 @@ void stackTNNodeTimeObjects(char mode,
                                               SG_sexpStringOutgoing,
                                               pSG_nodeCOE_ptr,
                                               3,
-                                              RF_ntree,
-                                              -2,
-                                              RF_sortedTimeInterestSize);
+                                              (const AuxiliaryDimension[]) {
+                                                [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                [2] = {RF_AUX_DIM_LEAF_COUNT, 0},
+                                                [3] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize}
+                                              });
     *pSG_nodeCumulativeCOE_ = (double*) stackAndProtect(RF_auxDimConsts,
                                                       mode,
                                                       &RF_nativeIndex,
@@ -463,9 +491,11 @@ void stackTNNodeTimeObjects(char mode,
                                                       SG_sexpStringOutgoing,
                                                       pSG_nodeCumulativeCOE_ptr,
                                                       3,
-                                                      RF_ntree,
-                                                      -2,
-                                                      RF_sortedTimeInterestSize);
+                                                      (const AuxiliaryDimension[]) {
+                                                        [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                        [2] = {RF_AUX_DIM_LEAF_COUNT, 0},
+                                                        [3] = {RF_AUX_DIM_FIXED, RF_sortedTimeInterestSize}
+                                                      });
   }
 }
 void writeTNNodeTimeObjects(char mode,
@@ -476,11 +506,12 @@ void writeTNNodeTimeObjects(char mode,
   Terminal *tTerm;
   TerminalBase *tTermBase;
   TerminalSurvival *sTerm;
-  uint treeID;
+  uint b, treeID;
   uint termID;
   uint timeIndex;
   if (RF_optHigh & OPT_TERM_OUTG) {
-    for (treeID = 1; treeID <= RF_ntree; treeID++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       for (termID = 1; termID <= RF_tLeafCount[treeID]; termID++) {
         tTerm = (Terminal *) RF_tTermList[treeID][termID];
         tTermBase = RF_tTermList[treeID][termID];

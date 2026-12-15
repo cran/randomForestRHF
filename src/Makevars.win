@@ -70,6 +70,7 @@ SRCS_SHARED = \
   shared/stackPreDefined.c \
   shared/survival.c \
   shared/termBaseOps.c \
+  shared/terminalBaseNew.c \
   shared/trace.c \
 
 ## Tell R exactly which objects belong in the shared library

@@ -15,11 +15,18 @@ rhf.workhorse <- function(formula,
                           ntime = 50,
                           min.events.per.gap = 10,
                           adaptive = TRUE,
+                          keep.tree.curves = TRUE,
                           seed = NULL,
                           do.trace = FALSE,
                           ...
                           )
 {
+  if (!is.logical(keep.tree.curves) || length(keep.tree.curves) != 1L ||
+      is.na(keep.tree.curves)) {
+    stop("'keep.tree.curves' must be a single non-missing logical value.",
+         call. = FALSE)
+  }
+  tree.curve.bits <- if (keep.tree.curves) 0L else 2^10
   ## hidden options (used later)
   dots <- list(...)
   ## Event-process mode is currently supplied through `...` so the public
@@ -90,6 +97,10 @@ rhf.workhorse <- function(formula,
   xvar.nlevels <- xfactor$nlevels
   xfactor$numeric.levels <- xvar.numeric.levels <- get.numeric.levels(family, xfactor$nlevels, xvar)
   xvar.wt  <- get.weight(xvar.wt, n.xvar)
+  n.xvar.split <- sum(xvar.wt > 0)
+  if (n.xvar.split == 0L) {
+    stop("At least one variable must have a positive split weight.")
+  }
   ## determine which x-variables are time-dependent
   ## determine which individuals have any time-varying information
   xvar.time <- get.tdc.cov(data, subj.names, yvar.names)
@@ -97,7 +108,8 @@ rhf.workhorse <- function(formula,
   ## don't need the data anymore
   remove(data)
   ## tree grow options
-  mtry <- get.mtry(family, n.xvar, dots$mtry)
+  ## Base the default and upper limit on variables eligible for splitting.
+  mtry <- get.mtry(family, n.xvar.split, dots$mtry)
   nodesize <- get.nodesize(nodesize, any(xvar.time > 0))
   splitinfo <- get.splitinfo(formula.detail, dots$splitrule, nsplit)
   ## hard coded options 
@@ -143,14 +155,24 @@ rhf.workhorse <- function(formula,
                  max.two=dots$max.two,
                  max.three=dots$max.three,
                  max.four=dots$max.four)
-  ## set tree size.  event.info$n.event is the total number of row-level
-  ## event increments, equivalently the number of subjects multiplied by the
-  ## average number of events per subject.
+  ## right censored flag will typically always exist and be true or
+  ## false, not hidden, but we allow some flexibility
+  right.censored <- is.hidden.rc(dots)
+  right.censored.bits <- get.rc.bits(right.censored)
+  ## Set tree capacity according to the original response format.
   if (is.null(treesize) || !is.numeric(treesize)) {
-    treesize <- default.treesize(
-      ndead = event.info$n.event,
-      min.events.per.leaf = min.events.per.gap
-    )
+    if (right.censored) {
+      ## Each subject has one record, and bootstrap copies route together.
+      ## Nonempty leaves cannot outnumber subjects, so this capacity allows
+      ## growth until node-size, purity, or split feasibility stops it.
+      treesize <- subj.unique.count
+    }
+    else {
+      treesize <- default.treesize(
+        ndead = event.info$n.event,
+        min.events.per.leaf = min.events.per.gap
+      )
+    }
   }
   treesize <- max(1L, as.integer(treesize))
   ## add this to lot, must be in slot #2
@@ -254,10 +276,6 @@ rhf.workhorse <- function(formula,
   wmode <- is.hidden.wmode(dots)    
   ## values of wmode in [1, 2, 3] are converted to local bits.
   wmode.bits <- get.wmode.bits(wmode)
-  ## right censored flag will typically always exist and be true or
-  ## false, not hidden, but we allow some flexibility
-  right.censored <- is.hidden.rc(dots)
-  right.censored.bits <- get.rc.bits(right.censored)
   ## Set the user defined trace.
   do.trace <- get.trace(do.trace)
   ## Start the C external timer.
@@ -275,6 +293,7 @@ rhf.workhorse <- function(formula,
                                              2^16 + 2^18 +        ## MEMB_OUTG and TERM_OUTG
                                              samptype.bits),
                                   as.integer(experimental.bits +
+                                             tree.curve.bits +
                                              wmode.bits +
                                              right.censored.bits),  ## rhf (local experimental) option word
                                   as.integer(ntree),
@@ -347,6 +366,13 @@ rhf.workhorse <- function(formula,
   hazard.config <- .update.coe.trim.selection(hazard.config, nativeOutput)
   nativeOutput$coeTrimIndex <- NULL
   nativeOutput$coeTrimRiskOOB <- NULL
+  ## Native aggregation is complete; omit optional curves before R processing.
+  if (!keep.tree.curves) {
+    nativeOutput$coeHazardTreeIBG <- NULL
+    nativeOutput$coeHazardTreeOOB <- NULL
+    nativeOutput$coeCHFTreeIBG <- NULL
+    nativeOutput$coeCHFTreeOOB <- NULL
+  }
   nativeArraySize  <- 0
   mwcpCountSummary <- 0  
   nullO <- lapply(1:ntree, function(b) {
@@ -442,7 +468,7 @@ rhf.workhorse <- function(formula,
                       terminal.quants = TRUE,
                       ## add x,y values here as needed
                       xvar.time = xvar.time,
-                      version = "2.1.0")
+                      version = "2.2.0")
   empr.risk <- NULL
   oob.empr.risk <- NULL
   nodeStat <- NULL
@@ -481,10 +507,23 @@ rhf.workhorse <- function(formula,
   } else {
     chf.ibg <- NULL
   }
-  if (!is.null(nativeOutput$oobEnsbNlsnAaln)) {
+  if (!is.null(nativeOutput$oobEnsbNlsnAaln) &&
+      (!right.censored || any(!is.na(nativeOutput$oobEnsbNlsnAaln)))) {
     chf.oob  <- array(nativeOutput$oobEnsbNlsnAaln, c(subj.unique.count, length(event.info$time.interest)))
   } else {
     chf.oob <- NULL
+  }
+  surv.ibg <- surv.oob <- NULL
+  if (right.censored) {
+    if (!is.null(nativeOutput$ibgEnsbSurvival)) {
+      surv.ibg <- array(nativeOutput$ibgEnsbSurvival,
+                        c(subj.unique.count, length(event.info$time.interest)))
+    }
+    if (!is.null(nativeOutput$oobEnsbSurvival) &&
+        any(!is.na(nativeOutput$oobEnsbSurvival))) {
+      surv.oob <- array(nativeOutput$oobEnsbSurvival,
+                        c(subj.unique.count, length(event.info$time.interest)))
+    }
   }
   unpack.coe.tree <- function(x) {
     if (!is.null(x)) {
@@ -556,9 +595,9 @@ rhf.workhorse <- function(formula,
     t.chf <- vector("list", ntree)
     offset = 0
     for (i in 1:ntree) {
-      t.chf[[i]] <- matrix(nativeOutput$tNelsonAalen[(offset+1):(offset + (nativeOutput$leafCount[i] * length(event.info$time.interest)))],
+      t.chf[[i]] <- matrix(nativeOutput$tNelsonAalen[(offset+1):(offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest)))],
                            c(nativeOutput$leafCount[i], length(event.info$time.interest)), byrow=TRUE)
-      offset = offset + (nativeOutput$leafCount[i] * length(event.info$time.interest))
+      offset = offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest))
     }
   } else {
     t.chf <- NULL
@@ -567,9 +606,9 @@ rhf.workhorse <- function(formula,
     t.hazard <- vector("list", ntree)
     offset = 0
     for (i in 1:ntree) {
-      t.hazard[[i]] <- matrix(nativeOutput$tHazard[(offset+1):(offset + (nativeOutput$leafCount[i] * length(event.info$time.interest)))],
+      t.hazard[[i]] <- matrix(nativeOutput$tHazard[(offset+1):(offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest)))],
                               c(nativeOutput$leafCount[i], length(event.info$time.interest)), byrow=TRUE)
-      offset = offset + (nativeOutput$leafCount[i] * length(event.info$time.interest))
+      offset = offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest))
     }
   } else {
     t.hazard <- NULL
@@ -617,9 +656,9 @@ rhf.workhorse <- function(formula,
     node.U <- vector("list", ntree)
     offset = 0
     for (i in 1:ntree) {
-      node.U[[i]] <- matrix(nativeOutput$nodeU[(offset+1):(offset + (nativeOutput$leafCount[i] * length(event.info$time.interest)))],
+      node.U[[i]] <- matrix(nativeOutput$nodeU[(offset+1):(offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest)))],
                             c(nativeOutput$leafCount[i], length(event.info$time.interest)), byrow=TRUE)
-      offset = offset + (nativeOutput$leafCount[i] * length(event.info$time.interest))
+      offset = offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest))
     }
     nativeOutput$nodeU <- NULL
   } else {
@@ -629,9 +668,9 @@ rhf.workhorse <- function(formula,
     node.V <- vector("list", ntree)
     offset = 0
     for (i in 1:ntree) {
-      node.V[[i]] <- matrix(nativeOutput$nodeV[(offset+1):(offset + (nativeOutput$leafCount[i] * length(event.info$time.interest)))],
+      node.V[[i]] <- matrix(nativeOutput$nodeV[(offset+1):(offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest)))],
                             c(nativeOutput$leafCount[i], length(event.info$time.interest)), byrow=TRUE)
-      offset = offset + (nativeOutput$leafCount[i] * length(event.info$time.interest))
+      offset = offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest))
     }
     nativeOutput$nodeV <- NULL
   } else {
@@ -641,9 +680,9 @@ rhf.workhorse <- function(formula,
     node.COE <- vector("list", ntree)
     offset = 0
     for (i in 1:ntree) {
-      node.COE[[i]] <- matrix(nativeOutput$nodeCOE[(offset+1):(offset + (nativeOutput$leafCount[i] * length(event.info$time.interest)))],
+      node.COE[[i]] <- matrix(nativeOutput$nodeCOE[(offset+1):(offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest)))],
                               c(nativeOutput$leafCount[i], length(event.info$time.interest)), byrow=TRUE)
-      offset = offset + (nativeOutput$leafCount[i] * length(event.info$time.interest))
+      offset = offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest))
     }
     node.COE <- lapply(node.COE, function(h) sweep(h, 2L, hz.scale, "*"))
     nativeOutput$nodeCOE <- NULL
@@ -654,9 +693,9 @@ rhf.workhorse <- function(formula,
     node.cumulative.COE <- vector("list", ntree)
     offset = 0
     for (i in 1:ntree) {
-      node.cumulative.COE[[i]] <- matrix(nativeOutput$nodeCumulativeCOE[(offset+1):(offset + (nativeOutput$leafCount[i] * length(event.info$time.interest)))],
+      node.cumulative.COE[[i]] <- matrix(nativeOutput$nodeCumulativeCOE[(offset+1):(offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest)))],
                                        c(nativeOutput$leafCount[i], length(event.info$time.interest)), byrow=TRUE)
-      offset = offset + (nativeOutput$leafCount[i] * length(event.info$time.interest))
+      offset = offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest))
     }
     nativeOutput$nodeCumulativeCOE <- NULL
   } else {
@@ -695,6 +734,8 @@ rhf.workhorse <- function(formula,
     hazard.oob = hazard.oob,
     chf.inbag = chf.ibg,
     chf.oob   = chf.oob,
+    surv.inbag = surv.ibg,
+    surv.oob = surv.oob,
     adaptive = adaptive,
     hazard.config = hazard.config,
     hazard.tree.inbag = coe.hazard.tree.ibg,

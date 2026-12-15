@@ -18,6 +18,90 @@
 #define SG_COE_AGG_WINSOR     0x02
 #define SG_COE_AGG_MEAN       0x03
 #define SG_COE_AGG_MAX_ROBUST 0x04
+#define SG_COE_TREE_OOB_ELIGIBLE 0x01
+#define SG_COE_TREE_IBG_SUPPORT  0x02
+#define SG_COE_TREE_OOB_SUPPORT  0x04
+typedef struct {
+  uint subjCount, termCount;
+  ulong memberCount;
+  ulong *offset;
+  uint *caseIndex, *termIndex;
+  char *oob;
+  Terminal **term;
+} COEStitchIndex;
+static COEStitchIndex **coeStitchIndex = NULL;
+static void freeCOEStitchIndex(COEStitchIndex *index) {
+  if (index == NULL) {
+    return;
+  }
+  if (index -> memberCount > 0) {
+    free_uivector(index -> caseIndex, 1, index -> memberCount);
+    free_uivector(index -> termIndex, 1, index -> memberCount);
+    free_cvector(index -> oob, 1, index -> memberCount);
+  }
+  if (index -> termCount > 0) {
+    free_new_vvector(index -> term, 1, index -> termCount, NRUTIL_TPTR);
+  }
+  free_ulvector(index -> offset, 1, (ulong) index -> subjCount + 1);
+  free_gblock(index, sizeof(COEStitchIndex));
+}
+static char **coeTreeSubjectFlags = NULL;
+void stackCOETreeSubjectFlags(char mode) {
+  uint b, treeID, subjIndex;
+  uint subjCount = (mode == RF_PRED) ? SG_fsubjCount : RF_subjCount;
+  coeTreeSubjectFlags = NULL;
+  coeStitchIndex = NULL;
+  if (!(SG_optLocal & SG_OPT_COE_AGG) ||
+      !((((mode == RF_GROW) || (mode == RF_REST)) &&
+         (RF_opt & (OPT_IENS | OPT_FENS | OPT_OENS))) ||
+        ((mode == RF_PRED) && (RF_opt & OPT_FENS)))) {
+    return;
+  }
+  coeTreeSubjectFlags = (char **) new_vvector(1, RF_ntree, NRUTIL_CPTR);
+  coeStitchIndex = (COEStitchIndex **) new_vvector(1, RF_ntree, NRUTIL_VPTR);
+  for (b = 1; b <= RF_getTreeCount; b++) {
+    treeID = RF_getTreeIndex[b];
+    coeStitchIndex[treeID] = NULL;
+    coeTreeSubjectFlags[treeID] = cvector(1, subjCount);
+    for (subjIndex = 1; subjIndex <= subjCount; subjIndex++) {
+      coeTreeSubjectFlags[treeID][subjIndex] = 0;
+    }
+  }
+}
+void unstackCOETreeSubjectFlags(char mode) {
+  uint b;
+  uint subjCount = (mode == RF_PRED) ? SG_fsubjCount : RF_subjCount;
+  if (coeTreeSubjectFlags == NULL) {
+    return;
+  }
+  for (b = 1; b <= RF_getTreeCount; b++) {
+    freeCOEStitchIndex(coeStitchIndex[RF_getTreeIndex[b]]);
+    free_cvector(coeTreeSubjectFlags[RF_getTreeIndex[b]], 1, subjCount);
+  }
+  free_new_vvector(coeTreeSubjectFlags, 1, RF_ntree, NRUTIL_CPTR);
+  coeTreeSubjectFlags = NULL;
+  free_new_vvector(coeStitchIndex, 1, RF_ntree, NRUTIL_VPTR);
+  coeStitchIndex = NULL;
+}
+static void updateCOETreeSupport(uint treeID,
+                                 double **hazardTree,
+                                 uint firstSubjIndex,
+                                 uint subjCount,
+                                 char supportFlag) {
+  uint blockIndex, subjIndex, timeIndex;
+  double value;
+  for (blockIndex = 1; blockIndex <= subjCount; blockIndex++) {
+    subjIndex = firstSubjIndex + (blockIndex - 1);
+    coeTreeSubjectFlags[treeID][subjIndex] &= ~supportFlag;
+    for (timeIndex = 1; timeIndex <= RF_sortedTimeInterestSize; timeIndex++) {
+      value = hazardTree[timeIndex][blockIndex];
+      if ((!RF_nativeIsNaN(value)) && isfinite(value)) {
+        coeTreeSubjectFlags[treeID][subjIndex] |= supportFlag;
+        break;
+      }
+    }
+  }
+}
 static char coeGetAggregateType(uint trimIndex) {
   char aggregateType;
   aggregateType = 0;
@@ -291,16 +375,13 @@ static double coeAggregateValues(double *value, uint count, char aggregateType, 
   }
 }
 static uint getCOEOOBSubjectTreeIndex(uint subjIndex, uint *treeIndex) {
-  double marker;
   uint b;
   uint treeID;
   uint count;
   count = 0;
   for (b = 1; b <= RF_getTreeCount; b++) {
     treeID = RF_getTreeIndex[b];
-    marker =
-      SG_coeCHFTreeOOB_ptr[treeID][RF_sortedTimeInterestSize][subjIndex];
-    if (!RF_nativeIsNaN(marker)) {
+    if (coeTreeSubjectFlags[treeID][subjIndex] & SG_COE_TREE_OOB_ELIGIBLE) {
       treeIndex[++count] = treeID;
     }
   }
@@ -396,13 +477,262 @@ static void getCOEOOBCaseHazardAggregateAllTrim(uint caseID,
                                  aggregate,
                                  maxRobustFlag);
 }
-void updateCOEObjectsGrow(char mode, uint treeID) {
+static void indexCOEMembers(COEStitchIndex *index,
+                            uint termIndex,
+                            uint memberCount,
+                            uint *memberIndex,
+                            uint *subjIn,
+                            uint *subjMap,
+                            uint *intervalCount,
+                            char oob,
+                            char fill) {
+  uint i, caseID, subjIndex;
+  ulong slot;
+  for (i = 1; i <= memberCount; i++) {
+    caseID = memberIndex[i];
+    if (intervalCount[caseID] == 0) {
+      continue;
+    }
+    subjIndex = subjMap[subjIn[caseID]];
+    if (!fill) {
+      index -> offset[(ulong) subjIndex + 1]++;
+    }
+    else {
+      slot = ++index -> offset[subjIndex];
+      index -> caseIndex[slot] = caseID;
+      index -> termIndex[slot] = termIndex;
+      index -> oob[slot] = oob;
+    }
+  }
+}
+static COEStitchIndex *makeCOEStitchIndex(char mode,
+                                         uint treeID,
+                                         uint subjCount,
+                                         uint *subjIn,
+                                         uint *subjMap,
+                                         uint *intervalCount,
+                                         char fullFlag,
+                                         char oobFlag) {
+  COEStitchIndex *index = (COEStitchIndex *) gblock(sizeof(COEStitchIndex));
+  LeafLinkedObj *leaf;
+  Terminal *term;
+  uint pass, termIndex, subjIndex;
+  index -> subjCount = subjCount;
+  index -> termCount = 0;
+  index -> memberCount = 0;
+  index -> caseIndex = index -> termIndex = NULL;
+  index -> oob = NULL;
+  index -> term = NULL;
+  index -> offset = ulvector(1, (ulong) subjCount + 1);
+  index -> offset[1] = 0;
+  for (subjIndex = 1; subjIndex <= subjCount; subjIndex++) {
+    index -> offset[(ulong) subjIndex + 1] = 0;
+  }
+  for (pass = 0; pass < 2; pass++) {
+    termIndex = 0;
+    leaf = RF_leafLinkedObjHead[treeID] -> fwdLink;
+    while (leaf != NULL) {
+      term = (Terminal *) leaf -> termPtr;
+      termIndex++;
+      if (pass == 0) {
+        if ((term -> coeHazard == NULL) || (term -> coeCHF == NULL)) {
+          RF_nativeError("\nRF-SRC:  *** ERROR *** ");
+          RF_nativeError((mode == RF_PRED)
+                           ? "\nRF-SRC:  COE terminal-node curves were not initialized before prediction stitching."
+                           : "\nRF-SRC:  COE terminal-node curves were not initialized before stitching.");
+          RF_nativeError("\nRF-SRC:  tree=%10d terminal=%10d", treeID, leaf -> termPtr -> nodeID);
+          RF_nativeExit();
+        }
+      }
+      else {
+        index -> term[termIndex] = term;
+      }
+      if (fullFlag) {
+        indexCOEMembers(index, termIndex,
+                        (mode == RF_PRED) ? term -> tstMembrCount : term -> ibgMembrCount,
+                        (mode == RF_PRED) ? term -> tstMembrIndx : term -> ibgMembrIndx,
+                        subjIn, subjMap, intervalCount, FALSE, pass);
+      }
+      if (oobFlag) {
+        indexCOEMembers(index, termIndex, term -> oobMembrCount, term -> oobMembrIndx,
+                        subjIn, subjMap, intervalCount, TRUE, pass);
+      }
+      leaf = leaf -> fwdLink;
+    }
+    if (pass == 0) {
+      index -> termCount = termIndex;
+      for (subjIndex = 1; subjIndex <= subjCount; subjIndex++) {
+        index -> offset[(ulong) subjIndex + 1] += index -> offset[subjIndex];
+      }
+      index -> memberCount = index -> offset[(ulong) subjCount + 1];
+      if (index -> memberCount > 0) {
+        index -> caseIndex = uivector(1, index -> memberCount);
+        index -> termIndex = uivector(1, index -> memberCount);
+        index -> oob = cvector(1, index -> memberCount);
+      }
+      if (index -> termCount > 0) {
+        index -> term = (Terminal **) new_vvector(1, index -> termCount, NRUTIL_TPTR);
+      }
+    }
+  }
+  for (subjIndex = subjCount; subjIndex > 0; subjIndex--) {
+    index -> offset[(ulong) subjIndex + 1] = index -> offset[subjIndex];
+  }
+  index -> offset[1] = 0;
+  return index;
+}
+static void stitchCOEIndexedBlock(COEStitchIndex *index,
+                                   uint firstSubjIndex,
+                                   uint subjCount,
+                                   uint *intervalCount,
+                                   uint **intervalIndex,
+                                   double **hazardTreeIBG,
+                                   double **chfTreeIBG,
+                                   double **hazardTreeOOB,
+                                   double **chfTreeOOB) {
+  uint blockIndex, subjIndex, caseID, j, timeIndex;
+  ulong slot, end;
+  Terminal *term;
+  double **hazardTree, **chfTree;
+  for (blockIndex = 1; blockIndex <= subjCount; blockIndex++) {
+    subjIndex = firstSubjIndex + (blockIndex - 1);
+    end = index -> offset[(ulong) subjIndex + 1];
+    for (slot = index -> offset[subjIndex]; slot < end;) {
+      slot++;
+      term = index -> term[index -> termIndex[slot]];
+      caseID = index -> caseIndex[slot];
+      hazardTree = index -> oob[slot] ? hazardTreeOOB : hazardTreeIBG;
+      chfTree = index -> oob[slot] ? chfTreeOOB : chfTreeIBG;
+      for (j = 1; j <= intervalCount[caseID]; j++) {
+        timeIndex = intervalIndex[caseID][j];
+        hazardTree[timeIndex][blockIndex] = term -> coeHazard[timeIndex];
+        chfTree[timeIndex][blockIndex] = term -> coeCHF[timeIndex];
+      }
+    }
+  }
+}
+static void stitchCOETerminalMembers(Terminal *tTerm,
+                                      uint memberCount,
+                                      uint *memberIndex,
+                                      uint *subjIn,
+                                      uint *subjMap,
+                                      uint *intervalCount,
+                                      uint **intervalIndex,
+                                      uint firstSubjIndex,
+                                      uint subjCount,
+                                      double **hazardTree,
+                                      double **chfTree) {
+  uint i, j, caseID, subjIndex, blockIndex, timeIndex;
+  for (i = 1; i <= memberCount; i++) {
+    caseID = memberIndex[i];
+    subjIndex = subjMap[subjIn[caseID]];
+    if ((subjIndex < firstSubjIndex) ||
+        (subjIndex - firstSubjIndex >= subjCount)) {
+      continue;
+    }
+    blockIndex = subjIndex - firstSubjIndex + 1;
+    for (j = 1; j <= intervalCount[caseID]; j++) {
+      timeIndex = intervalIndex[caseID][j];
+      hazardTree[timeIndex][blockIndex] = tTerm -> coeHazard[timeIndex];
+      chfTree[timeIndex][blockIndex] = tTerm -> coeCHF[timeIndex];
+    }
+  }
+}
+void stitchCOETreeBlock(char mode,
+                        uint treeID,
+                        uint firstSubjIndex,
+                        uint subjCount,
+                        double **hazardTreeIBG,
+                        double **chfTreeIBG,
+                        double **hazardTreeOOB,
+                        double **chfTreeOOB) {
   LeafLinkedObj *leafLinkedPtr;
-  uint subj, subjIndex;
-  uint i, ii, jj;
-  uint timeIndex;
-  Terminal     *tTerm;
+  Terminal *tTerm;
   TerminalBase *tTermBase;
+  uint *subjIn, *subjMap, *intervalCount;
+  uint **intervalIndex;
+  uint blockIndex, subjIndex;
+  uint totalSubjCount = (mode == RF_PRED) ? SG_fsubjCount : RF_subjCount;
+  char fullFlag, oobFlag;
+  if (mode == RF_PRED) {
+    fullFlag = (RF_opt & OPT_FENS) != 0;
+    oobFlag = FALSE;
+    subjIn = SG_fsubjIn;
+    subjMap = SG_fsubjMap;
+    intervalCount = SG_ftimeInterestIntervalCount;
+    intervalIndex = SG_ftimeInterestIntervalIndex;
+  }
+  else if ((mode == RF_GROW) || (mode == RF_REST)) {
+    fullFlag = (RF_opt & (OPT_IENS | OPT_FENS)) != 0;
+    oobFlag = (RF_opt & OPT_OENS) != 0;
+    subjIn = RF_subjIn;
+    subjMap = RF_subjMap;
+    intervalCount = SG_timeInterestIntervalCount;
+    intervalIndex = SG_timeInterestIntervalIndex;
+  }
+  else {
+    return;
+  }
+  if ((!fullFlag && !oobFlag) || (subjCount == 0)) {
+    return;
+  }
+  if ((coeStitchIndex[treeID] != NULL) ||
+      (firstSubjIndex != 1) || (subjCount != totalSubjCount)) {
+    if (coeStitchIndex[treeID] == NULL) {
+      coeStitchIndex[treeID] =
+        makeCOEStitchIndex(mode, treeID, totalSubjCount, subjIn, subjMap,
+                           intervalCount, fullFlag, oobFlag);
+    }
+    stitchCOEIndexedBlock(coeStitchIndex[treeID], firstSubjIndex, subjCount,
+                          intervalCount, intervalIndex,
+                          hazardTreeIBG, chfTreeIBG, hazardTreeOOB, chfTreeOOB);
+  }
+  else {
+    leafLinkedPtr = RF_leafLinkedObjHead[treeID] -> fwdLink;
+    while (leafLinkedPtr != NULL) {
+      tTermBase = leafLinkedPtr -> termPtr;
+      tTerm = (Terminal *) tTermBase;
+      if ((tTerm -> coeHazard == NULL) || (tTerm -> coeCHF == NULL)) {
+        RF_nativeError("\nRF-SRC:  *** ERROR *** ");
+        RF_nativeError((mode == RF_PRED)
+                         ? "\nRF-SRC:  COE terminal-node curves were not initialized before prediction stitching."
+                         : "\nRF-SRC:  COE terminal-node curves were not initialized before stitching.");
+        RF_nativeError("\nRF-SRC:  tree=%10d terminal=%10d", treeID, tTermBase -> nodeID);
+        RF_nativeExit();
+      }
+      if (fullFlag) {
+        stitchCOETerminalMembers(tTerm,
+                                 (mode == RF_PRED) ? tTerm -> tstMembrCount : tTerm -> ibgMembrCount,
+                                 (mode == RF_PRED) ? tTerm -> tstMembrIndx : tTerm -> ibgMembrIndx,
+                                 subjIn, subjMap, intervalCount, intervalIndex,
+                                 firstSubjIndex, subjCount, hazardTreeIBG, chfTreeIBG);
+      }
+      if (oobFlag) {
+        stitchCOETerminalMembers(tTerm, tTerm -> oobMembrCount, tTerm -> oobMembrIndx,
+                                 subjIn, subjMap, intervalCount, intervalIndex,
+                                 firstSubjIndex, subjCount, hazardTreeOOB, chfTreeOOB);
+      }
+      leafLinkedPtr = leafLinkedPtr -> fwdLink;
+    }
+  }
+  if (fullFlag) {
+    updateCOETreeSupport(treeID, hazardTreeIBG, firstSubjIndex,
+                        subjCount, SG_COE_TREE_IBG_SUPPORT);
+  }
+  if (oobFlag) {
+    updateCOETreeSupport(treeID, hazardTreeOOB, firstSubjIndex,
+                        subjCount, SG_COE_TREE_OOB_SUPPORT);
+    for (blockIndex = 1; blockIndex <= subjCount; blockIndex++) {
+      subjIndex = firstSubjIndex + (blockIndex - 1);
+      coeTreeSubjectFlags[treeID][subjIndex] &= ~SG_COE_TREE_OOB_ELIGIBLE;
+      if (!RF_nativeIsNaN(chfTreeOOB[RF_sortedTimeInterestSize][blockIndex])) {
+        coeTreeSubjectFlags[treeID][subjIndex] |= SG_COE_TREE_OOB_ELIGIBLE;
+      }
+    }
+  }
+}
+void updateCOEObjectsGrow(char mode, uint treeID) {
+  char fullFlag, oobFlag;
   if (!((mode == RF_GROW) || (mode == RF_REST))) {
     return;
   }
@@ -411,78 +741,31 @@ void updateCOEObjectsGrow(char mode, uint treeID) {
         (RF_opt & OPT_OENS))) {
     return;
   }
-  leafLinkedPtr = RF_leafLinkedObjHead[treeID] -> fwdLink;
-  while (leafLinkedPtr != NULL) {
-    tTermBase = leafLinkedPtr -> termPtr;
-    tTerm = (Terminal *) tTermBase;
-    if ((tTerm -> coeHazard == NULL) || (tTerm -> coeCHF == NULL)) {
-      RF_nativeError("\nRF-SRC:  *** ERROR *** ");
-      RF_nativeError("\nRF-SRC:  COE terminal-node curves were not initialized before stitching.");
-      RF_nativeError("\nRF-SRC:  tree=%10d terminal=%10d", treeID, tTermBase -> nodeID);
-      RF_nativeExit();
-    }
-    if ((RF_opt & OPT_IENS) || (RF_opt & OPT_FENS)) {
-      for (i = 1; i <= tTerm -> ibgMembrCount; i++) {
-        ii = tTerm -> ibgMembrIndx[i];
-        subj = RF_subjIn[ii];
-        subjIndex = RF_subjMap[subj];
-        for (jj = 1; jj <= SG_timeInterestIntervalCount[ii]; jj++) {
-          timeIndex = SG_timeInterestIntervalIndex[ii][jj];
-          SG_coeHazardTreeIBG_ptr[treeID][timeIndex][subjIndex] = tTerm -> coeHazard[timeIndex];
-          SG_coeCHFTreeIBG_ptr[treeID][timeIndex][subjIndex]    = tTerm -> coeCHF[timeIndex];
-        }
-      }
-    }
-    if (RF_opt & OPT_OENS) {
-      for (i = 1; i <= tTerm -> oobMembrCount; i++) {
-        ii = tTerm -> oobMembrIndx[i];
-        subj = RF_subjIn[ii];
-        subjIndex = RF_subjMap[subj];
-        for (jj = 1; jj <= SG_timeInterestIntervalCount[ii]; jj++) {
-          timeIndex = SG_timeInterestIntervalIndex[ii][jj];
-          SG_coeHazardTreeOOB_ptr[treeID][timeIndex][subjIndex] = tTerm -> coeHazard[timeIndex];
-          SG_coeCHFTreeOOB_ptr[treeID][timeIndex][subjIndex]    = tTerm -> coeCHF[timeIndex];
-        }
-      }
-    }
-    leafLinkedPtr = leafLinkedPtr -> fwdLink;
+  if (SG_optLocal & SG_OPT_COE_BLOCK) {
+    return;  
   }
+  fullFlag = (RF_opt & (OPT_IENS | OPT_FENS)) != 0;
+  oobFlag = (RF_opt & OPT_OENS) != 0;
+  stitchCOETreeBlock(mode, treeID, 1, RF_subjCount,
+                     fullFlag ? SG_coeHazardTreeIBG_ptr[treeID] : NULL,
+                     fullFlag ? SG_coeCHFTreeIBG_ptr[treeID] : NULL,
+                     oobFlag ? SG_coeHazardTreeOOB_ptr[treeID] : NULL,
+                     oobFlag ? SG_coeCHFTreeOOB_ptr[treeID] : NULL);
 }
 void updateCOEObjectsPred(char mode, uint treeID) {
-  LeafLinkedObj *leafLinkedPtr;
-  uint subj, subjIndex;
-  uint i, ii, jj;
-  uint timeIndex;
-  Terminal     *tTerm;
-  TerminalBase *tTermBase;
   if (mode != RF_PRED) {
     return;
   }
   if (!(RF_opt & OPT_FENS)) {
     return;
   }
-  leafLinkedPtr = RF_leafLinkedObjHead[treeID] -> fwdLink;
-  while (leafLinkedPtr != NULL) {
-    tTermBase = leafLinkedPtr -> termPtr;
-    tTerm = (Terminal *) tTermBase;
-    if ((tTerm -> coeHazard == NULL) || (tTerm -> coeCHF == NULL)) {
-      RF_nativeError("\nRF-SRC:  *** ERROR *** ");
-      RF_nativeError("\nRF-SRC:  COE terminal-node curves were not initialized before prediction stitching.");
-      RF_nativeError("\nRF-SRC:  tree=%10d terminal=%10d", treeID, tTermBase -> nodeID);
-      RF_nativeExit();
-    }
-    for (i = 1; i <= tTerm -> tstMembrCount; i++) {
-      ii = tTerm -> tstMembrIndx[i];
-      subj = SG_fsubjIn[ii];
-      subjIndex = SG_fsubjMap[subj];
-      for (jj = 1; jj <= SG_ftimeInterestIntervalCount[ii]; jj++) {
-        timeIndex = SG_ftimeInterestIntervalIndex[ii][jj];
-        SG_coeHazardTreeIBG_ptr[treeID][timeIndex][subjIndex] = tTerm -> coeHazard[timeIndex];
-        SG_coeCHFTreeIBG_ptr[treeID][timeIndex][subjIndex]    = tTerm -> coeCHF[timeIndex];
-      }
-    }
-    leafLinkedPtr = leafLinkedPtr -> fwdLink;
+  if (SG_optLocal & SG_OPT_COE_BLOCK) {
+    return;  
   }
+  stitchCOETreeBlock(mode, treeID, 1, SG_fsubjCount,
+                     SG_coeHazardTreeIBG_ptr[treeID],
+                     SG_coeCHFTreeIBG_ptr[treeID],
+                     NULL, NULL);
 }
 static double coeOOBRiskObjectiveFromVector(double *riskVector,
                                             uint riskCount,
@@ -954,6 +1237,7 @@ static void coeAggregateTarget(double ***hazardTree,
                                double ***chfTree,
                                double **hazardOut,
                                double **chfOut,
+                               uint treeSubjIndex,
                                uint subjIndex,
                                char aggregateType,
                                uint trimIndex,
@@ -961,30 +1245,21 @@ static void coeAggregateTarget(double ***hazardTree,
   uint timeIndex;
   uint count;
   for (timeIndex = 1; timeIndex <= RF_sortedTimeInterestSize; timeIndex++) {
-    count = coeCollectTreeValues(hazardTree, subjIndex, timeIndex, value);
+    count = coeCollectTreeValues(hazardTree, treeSubjIndex, timeIndex, value);
     hazardOut[timeIndex][subjIndex] = coeAggregateValues(value, count, aggregateType, trimIndex);
-    count = coeCollectTreeValues(chfTree, subjIndex, timeIndex, value);
+    count = coeCollectTreeValues(chfTree, treeSubjIndex, timeIndex, value);
     chfOut[timeIndex][subjIndex] = coeAggregateValues(value, count, aggregateType, trimIndex);
   }
 }
-static uint getCOESubjectTreeCount(double ***hazardTree,
-                                   uint subjIndex) {
+static uint getCOESubjectTreeCount(uint subjIndex, char supportFlag) {
   uint b;
   uint treeID;
-  uint timeIndex;
   uint count;
-  double value;
   count = 0;
   for (b = 1; b <= RF_getTreeCount; b++) {
     treeID = RF_getTreeIndex[b];
-    for (timeIndex = 1;
-         timeIndex <= RF_sortedTimeInterestSize;
-         timeIndex++) {
-      value = hazardTree[treeID][timeIndex][subjIndex];
-      if ((!RF_nativeIsNaN(value)) && isfinite(value)) {
-        count++;
-        break;  
-      }
+    if (coeTreeSubjectFlags[treeID][subjIndex] & supportFlag) {
+      count++;
     }
   }
   return count;
@@ -993,41 +1268,48 @@ void populateCOEEnsembleSupport(char mode, uint subjIndex) {
   if ((mode == RF_GROW) || (mode == RF_REST)) {
     if ((RF_opt & OPT_IENS) || (RF_opt & OPT_FENS)) {
       RF_fullEnsembleDen[subjIndex] =
-        getCOESubjectTreeCount(SG_coeHazardTreeIBG_ptr, subjIndex);
+        getCOESubjectTreeCount(subjIndex, SG_COE_TREE_IBG_SUPPORT);
     }
     if (RF_opt & OPT_OENS) {
       RF_oobEnsembleDen[subjIndex] =
-        getCOESubjectTreeCount(SG_coeHazardTreeOOB_ptr, subjIndex);
+        getCOESubjectTreeCount(subjIndex, SG_COE_TREE_OOB_SUPPORT);
     }
   }
   else {
     if (RF_opt & OPT_FENS) {
       RF_fullEnsembleDen[subjIndex] =
-        getCOESubjectTreeCount(SG_coeHazardTreeIBG_ptr, subjIndex);
+        getCOESubjectTreeCount(subjIndex, SG_COE_TREE_IBG_SUPPORT);
     }
   }
 }
 static void getCOEEnsembleAggregate(char mode,
+                                    uint treeSubjIndex,
                                     uint subjIndex,
                                     uint trimIndex,
                                     char aggregateType,
+                                    double ***hazardTreeIBG,
+                                    double ***chfTreeIBG,
+                                    double ***hazardTreeOOB,
+                                    double ***chfTreeOOB,
                                     double *value) {
   if ((mode == RF_GROW) || (mode == RF_REST)) {
     if ((RF_opt & OPT_IENS) || (RF_opt & OPT_FENS)) {
-      coeAggregateTarget(SG_coeHazardTreeIBG_ptr,
-                         SG_coeCHFTreeIBG_ptr,
+      coeAggregateTarget(hazardTreeIBG,
+                         chfTreeIBG,
                          SG_fullEnsembleKHZptr,
                          SG_fullEnsembleCHFptr,
+                         treeSubjIndex,
                          subjIndex,
                          aggregateType,
                          trimIndex,
                          value);
     }
     if (RF_opt & OPT_OENS) {
-      coeAggregateTarget(SG_coeHazardTreeOOB_ptr,
-                         SG_coeCHFTreeOOB_ptr,
+      coeAggregateTarget(hazardTreeOOB,
+                         chfTreeOOB,
                          SG_oobEnsembleKHZptr,
                          SG_oobEnsembleCHFptr,
+                         treeSubjIndex,
                          subjIndex,
                          aggregateType,
                          trimIndex,                         
@@ -1036,10 +1318,11 @@ static void getCOEEnsembleAggregate(char mode,
   }
   else {
     if (RF_opt & OPT_FENS) {
-      coeAggregateTarget(SG_coeHazardTreeIBG_ptr,
-                         SG_coeCHFTreeIBG_ptr,
+      coeAggregateTarget(hazardTreeIBG,
+                         chfTreeIBG,
                          SG_fullEnsembleKHZptr,
                          SG_fullEnsembleCHFptr,
+                         treeSubjIndex,
                          subjIndex,
                          aggregateType,
                          trimIndex,                         
@@ -1047,7 +1330,14 @@ static void getCOEEnsembleAggregate(char mode,
     }
   }
 }
-void getCOEEnsembleAggregateAllSubjects(char mode, uint subjCount, uint trimIndex) {
+void getCOEEnsembleAggregateBlock(char mode,
+                                   uint firstSubjIndex,
+                                   uint subjCount,
+                                   uint trimIndex,
+                                   double ***hazardTreeIBG,
+                                   double ***chfTreeIBG,
+                                   double ***hazardTreeOOB,
+                                   double ***chfTreeOOB) {
   uint subjIndex;
   char aggregateType = coeGetAggregateType(trimIndex);
 #ifdef _OPENMP
@@ -1059,8 +1349,13 @@ void getCOEEnsembleAggregateAllSubjects(char mode, uint subjCount, uint trimInde
     for (subjIndex = 1; subjIndex <= subjCount; subjIndex++) {
       getCOEEnsembleAggregate(mode,
                               subjIndex,
+                              firstSubjIndex + (subjIndex - 1),
                               trimIndex,
                               aggregateType,
+                              hazardTreeIBG,
+                              chfTreeIBG,
+                              hazardTreeOOB,
+                              chfTreeOOB,
                               value);
     }
     free_dvector(value, 1, RF_getTreeCount);
@@ -1072,13 +1367,113 @@ void getCOEEnsembleAggregateAllSubjects(char mode, uint subjCount, uint trimInde
     for (subjIndex = 1; subjIndex <= subjCount; subjIndex++) {
       getCOEEnsembleAggregate(mode,
                               subjIndex,
+                              firstSubjIndex + (subjIndex - 1),
                               trimIndex,
                               aggregateType,
+                              hazardTreeIBG,
+                              chfTreeIBG,
+                              hazardTreeOOB,
+                              chfTreeOOB,
                               value);
     }
     free_dvector(value, 1, RF_getTreeCount);
   }
 #endif
+}
+static uint getCOEBlockSize(uint subjCount, uint targetCount) {
+  ulong capacity = (64UL * 1024UL * 1024UL) / sizeof(double);
+  uint blockSize = (subjCount < 256) ? subjCount : 256;
+  capacity /= targetCount;
+  capacity /= RF_getTreeCount;
+  capacity /= RF_sortedTimeInterestSize;
+  if (capacity < blockSize) {
+    blockSize = (capacity > 0) ? (uint) capacity : 1;
+  }
+  return blockSize;
+}
+static void processCOEBlocks(char mode, uint subjCount,
+                             uint trimIndex, char aggregate) {
+  double ***curve[4] = {NULL, NULL, NULL, NULL};
+  char fullFlag, oobFlag;
+  uint target, targetCount, blockSize, blockCount, b, treeID;
+  ulong first;
+  if (!((mode == RF_GROW) || (mode == RF_REST) || (mode == RF_PRED))) {
+    return;
+  }
+  fullFlag = (mode == RF_PRED)
+    ? ((RF_opt & OPT_FENS) != 0)
+    : ((RF_opt & (OPT_IENS | OPT_FENS)) != 0);
+  oobFlag = (mode != RF_PRED) && ((RF_opt & OPT_OENS) != 0);
+  targetCount = 2 * (fullFlag + oobFlag);
+  if ((targetCount == 0) || (subjCount == 0) ||
+      (RF_getTreeCount == 0) || (RF_sortedTimeInterestSize == 0)) {
+    return;
+  }
+  blockSize = getCOEBlockSize(subjCount, targetCount);
+  for (target = 0; target < 4; target++) {
+    if ((target < 2) ? fullFlag : oobFlag) {
+      curve[target] = (double ***) new_vvector(1, RF_ntree, NRUTIL_DPTR2);
+      for (b = 1; b <= RF_getTreeCount; b++) {
+        treeID = RF_getTreeIndex[b];
+        curve[target][treeID] = dmatrix(1, RF_sortedTimeInterestSize, 1, blockSize);
+      }
+    }
+  }
+  for (first = 1; first <= subjCount; first += blockSize) {
+    blockCount = (uint) (((ulong) subjCount - first + 1 < blockSize)
+      ? (ulong) subjCount - first + 1 : blockSize);
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(RF_numThreads)
+#endif
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      uint id = RF_getTreeIndex[b];
+      uint targetIndex, timeIndex, blockIndex;
+      for (targetIndex = 0; targetIndex < 4; targetIndex++) {
+        if (curve[targetIndex] != NULL) {
+          for (timeIndex = 1; timeIndex <= RF_sortedTimeInterestSize; timeIndex++) {
+            for (blockIndex = 1; blockIndex <= blockCount; blockIndex++) {
+              curve[targetIndex][id][timeIndex][blockIndex] = RF_nativeNaN;
+            }
+          }
+        }
+      }
+      stitchCOETreeBlock(mode, id, (uint) first, blockCount,
+                         fullFlag ? curve[0][id] : NULL,
+                         fullFlag ? curve[1][id] : NULL,
+                         oobFlag ? curve[2][id] : NULL,
+                         oobFlag ? curve[3][id] : NULL);
+    }
+    if (aggregate) {
+      getCOEEnsembleAggregateBlock(mode, (uint) first, blockCount, trimIndex,
+                                   curve[0], curve[1], curve[2], curve[3]);
+    }
+  }
+  for (target = 0; target < 4; target++) {
+    if (curve[target] != NULL) {
+      for (b = 1; b <= RF_getTreeCount; b++) {
+        free_dmatrix(curve[target][RF_getTreeIndex[b]],
+                     1, RF_sortedTimeInterestSize, 1, blockSize);
+      }
+      free_new_vvector(curve[target], 1, RF_ntree, NRUTIL_DPTR2);
+    }
+  }
+}
+void prepareCOEBlockSupport(char mode, uint subjCount) {
+  processCOEBlocks(mode, subjCount, 0, FALSE);
+}
+void getCOEEnsembleAggregateAllSubjects(char mode, uint subjCount, uint trimIndex) {
+  if (SG_optLocal & SG_OPT_COE_BLOCK) {
+    processCOEBlocks(mode, subjCount, trimIndex, TRUE);
+    return;
+  }
+  getCOEEnsembleAggregateBlock(mode,
+                               1,
+                               subjCount,
+                               trimIndex,
+                               SG_coeHazardTreeIBG_ptr,
+                               SG_coeCHFTreeIBG_ptr,
+                               SG_coeHazardTreeOOB_ptr,
+                               SG_coeCHFTreeOOB_ptr);
 }
 static double getCOEOOBCaseRiskExactOverlap(uint    caseID,
                                             uint    subjIndex,

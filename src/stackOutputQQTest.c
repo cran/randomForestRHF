@@ -33,9 +33,11 @@ void stackTNQualitativeObjectsTest(char      mode,
                                                 SG_sexpStringOutgoing,
                                                 pSG_ombrTNodeCT_ptr,
                                                 2,
-                                                RF_ntree,
-                                                -2);
-    localSize = RF_ntree * RF_fobservationSize;
+                                                (const AuxiliaryDimension[]) {
+                                                  [1] = {RF_AUX_DIM_FIXED, RF_ntree},
+                                                  [2] = {RF_AUX_DIM_LEAF_COUNT, 0}
+                                                });
+    localSize = (ulong) RF_getTreeCount * RF_fobservationSize;
     *pSG_ombrTNodeID_ = (uint*) stackAndProtect(RF_auxDimConsts,
                                                 mode,
                                                 &RF_nativeIndex,
@@ -46,7 +48,7 @@ void stackTNQualitativeObjectsTest(char      mode,
                                                 SG_sexpStringOutgoing,
                                                 NULL,
                                                 1,
-                                                localSize);
+                                                (const AuxiliaryDimension[]) {[1] = {RF_AUX_DIM_FIXED, localSize}});
     (*pSG_ombrTNodeID_) --;
   }
 }
@@ -55,7 +57,7 @@ void stackTNQualitativeObjectsForestPtrTest(char     mode,
                                             uint ****pSG_ombrTNodeID_ptr) {
   TerminalBase *tTermBase;
   Terminal     *tTerm;
-  uint treeID;
+  uint b, treeID;
   uint termCount;
   ulong offsetID_ombr;
   ulong localSize;
@@ -65,7 +67,8 @@ void stackTNQualitativeObjectsForestPtrTest(char     mode,
     *pSG_ombrTNodeID_ptr = (uint ***) new_vvector(1, RF_ntree, NRUTIL_UPTR2);
     offsetID_ombr = 0;
     localSize = 0;
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       termCount = RF_tLeafCount[treeID];
       (*pSG_ombrTNodeID_ptr)[treeID] = (uint **) new_vvector(1, termCount, NRUTIL_UPTR);
       for (k = 1; k <= termCount; k++) {
@@ -79,7 +82,7 @@ void stackTNQualitativeObjectsForestPtrTest(char     mode,
     if ((offsetID_ombr) != localSize) {
       RF_nativeError("\nRF-SRC:  *** ERROR *** ");
       RF_nativeError("\nRF-SRC:  Inconsistent total test data (ombr) count during aux qualitative pointering:  ");
-      RF_nativeError("\nRF-SRC:  Offset versus total was:  %10d, %10d", offsetID_ombr, localSize);
+      RF_nativeError("\nRF-SRC:  Offset versus total was:  %10llu, %10llu", (unsigned long long) offsetID_ombr, (unsigned long long) localSize);
       RF_nativeError("\nRF-SRC:  Please Contact Technical Support.");
       RF_nativeExit();
     }
@@ -87,10 +90,11 @@ void stackTNQualitativeObjectsForestPtrTest(char     mode,
 }
 void unstackTNQualitativeObjectsForestPtrTest(char mode,
                                               uint ***ombrTNodeID_ptr) {
-  uint treeID;
+  uint b, treeID;
   uint termCount;
   if (RF_optHigh & OPT_TERM_OUTG) {
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       termCount = RF_tLeafCount[treeID];
       free_new_vvector(ombrTNodeID_ptr[treeID], 1, termCount, NRUTIL_UPTR);
     }
@@ -101,10 +105,11 @@ void writeTNQualitativeObjectsOutputTest(char mode,
                                          uint  **ombrTNodeCT,
                                          uint ***ombrTNodeID) {
   Terminal *tTerm;
-  uint treeID;
+  uint b, treeID;
   uint j, k;
   if (RF_optHigh & OPT_TERM_OUTG) {
-    for (treeID = 1; treeID <= RF_ntree; treeID ++) {
+    for (b = 1; b <= RF_getTreeCount; b++) {
+      treeID = RF_getTreeIndex[b];
       for (k = 1; k <= RF_tLeafCount[treeID]; k++) {
         tTerm = (Terminal *) RF_tTermList[treeID][k];
         ombrTNodeCT[treeID][k] = tTerm -> tstMembrCount;

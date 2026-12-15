@@ -56,12 +56,10 @@ auct.rhf <- function(object,
   )
   if (is.null(marker.object))
     stop("Requested marker matrix is missing in RHF object.")
-  ## Public hazard.* and chf.* outputs obey the supplied subject path.  For
-  ## cumulative/dynamic AUC, however, cases who failed before t and controls
-  ## still at risk at t require a common-time marker.  Reconstruct the
-  ## historical AUC-only marker by applying the fitted forest aggregation
-  ## pointwise to hazard.tree.* or chf.tree.*.  The public path-domain outputs
-  ## are never modified.
+  ## Cumulative/dynamic AUC needs a common-time marker for cases who failed
+  ## before t and controls still at risk at t. Ordinary CHF already covers
+  ## the fitted horizon. Other markers are reconstructed from the tree
+  ## arrays using the fitted aggregation rule. Public outputs are not modified.
   cumulative.marker <- NULL
   if (identical(method, "cumulative")) {
     cumulative.marker <- .rhf.auct.cumulative.marker(
@@ -79,7 +77,17 @@ auct.rhf <- function(object,
   YY <- if (is.null(object$id) || is.null(object$yvar)) {
     if (is.null(ydata))
       stop("Predict object lacks id/yvar; supply counting-process data via ydata=.")
-    ydata[, c("id","start","stop","event")]
+    yv <- ydata[, c("id","start","stop","event")]
+    time.map <- object$time.map
+    if (is.null(time.map) && !is.null(object$forest)) {
+      time.map <- object$forest$time.map
+    }
+    if (!is.null(time.map)) {
+      ## Match the round trip used for public grid times and stored outcomes.
+      yv$start <- .inverse.time(.forward.time(yv$start, time.map), time.map)
+      yv$stop <- .inverse.time(.forward.time(yv$stop, time.map), time.map)
+    }
+    yv
   } else {
     yv <- as.data.frame(object$yvar)
     if (!is.null(object$yvar.names) && length(object$yvar.names) >= 3L) {
@@ -215,6 +223,35 @@ auct.rhf <- function(object,
         bootstrap.refit <- FALSE
       } else {
         eval.df <- .rhf.build_data_from_object(object)
+        input.info <- object$input.info
+        if (is.null(input.info)) input.info <- object$forest$input.info
+        if (is.null(input.info)) input.info <- parms$input.info
+        fml <- as.formula("Surv(id, start, stop, event) ~ .")
+        refit.data <- identity
+        if (identical(input.info$format, "right-censored")) {
+          response.names <- input.info$response.names[c("time", "event")]
+          predictor.names <- names(eval.df)[-seq_len(4L)]
+          if (length(response.names) != 2L || anyNA(response.names) ||
+              any(!nzchar(response.names)) || anyDuplicated(response.names) ||
+              any(response.names %in% predictor.names)) {
+            stop("Ordinary-survival refit requires distinct original response names.",
+                 call. = FALSE)
+          }
+          fml <- as.formula(call(
+            "~", call("Surv", as.name(response.names[["time"]]),
+                      as.name(response.names[["event"]])), as.name(".")
+          ))
+          refit.data <- function(dat) {
+            ## The first four columns are bootstrap bookkeeping/outcomes.
+            ## Restore predictor names after row subsetting, which can make
+            ## names such as 'id' unique when they also name a predictor.
+            value <- dat[, -seq_len(4L), drop = FALSE]
+            names(value) <- predictor.names
+            value[[response.names[["time"]]]] <- dat[[3L]]
+            value[[response.names[["event"]]]] <- dat[[4L]]
+            value
+          }
+        }
         is.predict.obj <- any(c("predict", "predict.rhf") %in% class(object))
         train.df <- eval.df
         ## A subject-level pairs bootstrap must retain every sampled copy.
@@ -242,7 +279,7 @@ auct.rhf <- function(object,
                        "ntime", "splitrule", "experimental.bits", "bootstrap",
                        "samptype", "xvar.wt", "sampsize", "membership", "seed",
                        "do.trace", "block.size", "min.events.per.gap")
-          args <- list(formula = fml, data = dat)
+          args <- list(formula = fml, data = refit.data(dat))
           for (nm in intersect(names(parms), allowed)) {
             if (nm == "xvar.wt") {
               p <- ncol(dat) - 4L  # predictors only
@@ -292,14 +329,13 @@ auct.rhf <- function(object,
         auc.mat    <- matrix(NA_real_, nrow = B, ncol = length(base.times))
         iauc.uno.v <- rep(NA_real_, B)
         iauc.std.v <- rep(NA_real_, B)
-        fml <- as.formula("Surv(id, start, stop, event) ~ .")
         fit.failures <- 0L
         evaluation.failures <- 0L
         first.failure <- NULL
         if (isTRUE(verbose) && B > 0L) {
           t.start <- proc.time()[3]
           step    <- max(1L, floor(B / 10L))
-          message("auct.rhf bootstrap (refit): starting ", B, " replicates...")
+          cat("auct.rhf bootstrap (refit): starting ", B, " replicates...", "\n", sep = "")
         }
         for (bb in seq_len(B)) {
           draw.index <- sample.int(n.subjects, n.subjects, replace = TRUE)
@@ -323,7 +359,7 @@ auct.rhf <- function(object,
           } else {
             ans.b <- try({
               if (is.predict.obj) {
-                pr <- predict.rhf(ofit, eval.df)
+                pr <- predict.rhf(ofit, refit.data(eval.df))
                 auct.rhf(pr, marker = marker, method = method, tau = tau,
                          riskset = riskset, min.controls = min.controls,
                          nfrac.controls = nfrac.controls, min.cases = min.cases,
@@ -357,10 +393,10 @@ auct.rhf <- function(object,
               elapsed <- t.now - t.start
               rate    <- elapsed / bb
               remain  <- max(0, rate * (B - bb))
-              message(sprintf(
+              cat(sprintf(
                 "  [auct.rhf] refit bootstrap %d/%d  elapsed=%.1fs  approx.remaining=%.1fs",
                 bb, B, elapsed, remain
-              ))
+              ), "\n", sep = "")
             }
           }
         }
@@ -444,7 +480,7 @@ auct.rhf <- function(object,
       if (isTRUE(verbose) && B > 0L) {
         t.start <- proc.time()[3]
         step    <- max(1L, floor(B / 10L))
-        message("auct.rhf bootstrap (plug-in): starting ", B, " replicates...")
+        cat("auct.rhf bootstrap (plug-in): starting ", B, " replicates...", "\n", sep = "")
       }
       for (bb in seq_len(B)) {
         w <- tabulate(sample.int(Nsubj, Nsubj, replace = TRUE), nbins = Nsubj)
@@ -473,9 +509,9 @@ auct.rhf <- function(object,
           sc.ctrl <- rep(Z[cr, k], times = w[cr])
           sc.ctrl.sorted <- sort(sc.ctrl)
           less.idx <- findInterval(sc.case, sc.ctrl.sorted,
-                                   left.open = TRUE,  rightmost.closed = TRUE)
+                                   left.open = TRUE)
           leq.idx  <- findInterval(sc.case, sc.ctrl.sorted,
-                                   left.open = FALSE, rightmost.closed = TRUE)
+                                   left.open = FALSE)
           n.less   <- less.idx
           n.equal  <- pmax(leq.idx - less.idx, 0L)
           A.k      <- mean((n.less + 0.5 * n.equal) / length(sc.ctrl))
@@ -509,7 +545,7 @@ auct.rhf <- function(object,
             elapsed <- t.now - t.start
             rate    <- elapsed / bb
             remain  <- max(0, rate * (B - bb))
-            message(sprintf("  [auct.rhf] plug-in bootstrap %d/%d  elapsed=%.1fs  approx.remaining=%.1fs", bb, B, elapsed, remain))
+            cat(sprintf("  [auct.rhf] plug-in bootstrap %d/%d  elapsed=%.1fs  approx.remaining=%.1fs", bb, B, elapsed, remain), "\n", sep = "")
           }
         }
       }
@@ -754,9 +790,9 @@ auct <- auct.rhf
     ## Unweighted within-time AUC with 0.5 for ties
     sc.ctrl.sorted <- sort(sc.ctrl)
     less.idx <- findInterval(sc.case, sc.ctrl.sorted,
-                             left.open = TRUE,  rightmost.closed = TRUE)
+                             left.open = TRUE)
     leq.idx  <- findInterval(sc.case, sc.ctrl.sorted,
-                             left.open = FALSE, rightmost.closed = TRUE)
+                             left.open = FALSE)
     n.less   <- less.idx
     n.equal  <- pmax(leq.idx - less.idx, 0L)
     AUC.k    <- mean((n.less + 0.5 * n.equal) / n.ctrl)
@@ -972,22 +1008,22 @@ print.auct.rhf <- function(x, digits = 4, max.rows = 8, ...) {
       )
     }
   }
-  message(paste(out, collapse = "\n"))
+  cat(paste(out, collapse = "\n"), "\n", sep = "")
   ## optional small table preview: finite-AUC rows only (safe printing)
   if (K.ok > 0 && max.rows > 0) {
     cols <- intersect(c("time","AUC","n.cases","n.ctrl","G","W"), colnames(A))
     A.show <- A[is.finite(A$AUC), cols, drop = FALSE]
     A.show <- head(A.show, max.rows)
-    message("\nAUC(t) by time (head):")
+    cat("\nAUC(t) by time (head):", "\n", sep = "")
     if (nrow(A.show) > 0) {
       print.data.frame(
         as.data.frame(lapply(A.show, function(col)
           if (is.numeric(col)) signif(col, digits) else col)),
         row.names = FALSE
       )
-      message(" ..... ")
+      cat(" ..... ", "\n", sep = "")
     } else {
-      message("  (no finite AUC rows to display)")
+      cat("  (no finite AUC rows to display)", "\n", sep = "")
     }
   }
   ## optional bootstrap information
@@ -996,7 +1032,7 @@ print.auct.rhf <- function(x, digits = 4, max.rows = 8, ...) {
     se.txt <- paste0("iAUC.uno.se = ", fnum(x$boot$iAUC.uno.se),
                      ", iAUC.std.se = ", fnum(x$boot$iAUC.std.se),
                      " (B = ", as.integer(x$boot$rep), ")")
-    message(sprintf("  %*s : %s", w, paste0("Bootstrap (", mode.txt, ")"), se.txt))
+    cat(sprintf("  %*s : %s", w, paste0("Bootstrap (", mode.txt, ")"), se.txt), "\n", sep = "")
   }
   invisible(x)
 }
@@ -1004,16 +1040,47 @@ print.auct.rhf <- function(x, digits = 4, max.rows = 8, ...) {
 ##
 ## RHF cumulative/dynamic AUC marker
 ##
-## Public hazard.* and chf.* outputs obey the supplied subject path.  A
-## cumulative/dynamic comparison at time t instead requires the requested
-## marker at that same t for cases who failed before t and controls who remain
-## event-free at t.  RHF historically supplied the pointwise fitted aggregate
-## of the corresponding raw tree array.  Reconstruct that full-grid marker
-## only for AUC; never replace or modify the public path-domain outputs.
+## Ordinary CHF is already a full-horizon direct Nelson--Aalen ensemble.
+## Other public markers obey the supplied subject path, so reconstruct their
+## common-time values from the corresponding raw tree array using the fitted
+## aggregation rule. Never replace or modify the public outputs.
 ##
 ##########################################################################
 .rhf.auct.cumulative.marker <- function(object, marker, ensemble, keep.time) {
   marker <- match.arg(marker, c("cumhaz", "hazard"))
+  if (identical(marker, "cumhaz")) {
+    input.info <- object$input.info
+    if (is.null(input.info) && !is.null(object$forest)) {
+      input.info <- object$forest$input.info
+    }
+    if (is.null(input.info) &&
+        !is.null(object$forest) && !is.null(object$forest$parms)) {
+      input.info <- object$forest$parms$input.info
+    }
+    if (identical(input.info$format, "right-censored")) {
+      source <- paste0("chf.", ensemble)
+      answer <- object[[source]]
+      if (is.null(answer) || length(dim(answer)) != 2L) {
+        stop("Ordinary cumulative CHF AUC requires the matrix `", source, "`.",
+             call. = FALSE)
+      }
+      if (length(keep.time) != ncol(answer)) {
+        stop("The ordinary CHF marker matrix does not match time.interest.",
+             call. = FALSE)
+      }
+      return(list(
+        marker = as.matrix(answer)[, keep.time, drop = FALSE],
+        diagnostic = list(
+          marker = marker,
+          ensemble = ensemble,
+          source = source,
+          aggregate = "mean",
+          trim = 0,
+          full.grid = TRUE
+        )
+      ))
+    }
+  }
   tree.prefix <- if (identical(marker, "cumhaz")) "chf.tree." else "hazard.tree."
   tree.name <- paste0(tree.prefix, ensemble)
   tree <- object[[tree.name]]

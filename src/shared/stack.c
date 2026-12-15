@@ -186,21 +186,28 @@ void updateTimeIndexArray(uint    allMembrSize,
                           uint   *masterTimeIndex) {
   uint *membrIndx;
   char idxFoundFlag;
-  uint i,k;
+  uint i,k,low,high;
   membrIndx = uivector(1, allMembrSize);
   for (i = 1; i <= allMembrSize; i++) {
     membrIndx[i] = i;
   }
   for (i = 1; i <= allMembrSize; i++) {
     idxFoundFlag = FALSE;
-    k = 1;
-    while (k <= RF_masterTimeSize) {
-      if (time[membrIndx[i]] == RF_masterTime[k]) {
-        masterTimeIndex[membrIndx[i]] = k;
-        idxFoundFlag = TRUE;
-        k = RF_masterTimeSize;
+    low = 1;
+    high = RF_masterTimeSize;
+    while (low < high) {
+      k = low + ((high - low) >> 1);
+      if (RF_masterTime[k] < time[membrIndx[i]]) {
+        low = k + 1;
       }
-      k++;
+      else {
+        high = k;
+      }
+    }
+    if ((low <= RF_masterTimeSize) &&
+        (time[membrIndx[i]] == RF_masterTime[low])) {
+      masterTimeIndex[membrIndx[i]] = low;
+      idxFoundFlag = TRUE;
     }
     if (idxFoundFlag == FALSE) {
       RF_nativeError("\nRF-SRC:  *** ERROR *** ");
@@ -210,14 +217,21 @@ void updateTimeIndexArray(uint    allMembrSize,
     }
     if (RF_startMasterTimeIndex != NULL) {
       idxFoundFlag = FALSE;
-      k = 1;
-      while (k <= RF_masterTimeSize) {
-        if (startTime[membrIndx[i]] == RF_masterTime[k]) {
-          startMasterTimeIndex[membrIndx[i]] = k;
-          idxFoundFlag = TRUE;
-          k = RF_masterTimeSize;
+      low = 1;
+      high = RF_masterTimeSize;
+      while (low < high) {
+        k = low + ((high - low) >> 1);
+        if (RF_masterTime[k] < startTime[membrIndx[i]]) {
+          low = k + 1;
         }
-        k++;
+        else {
+          high = k;
+        }
+      }
+      if ((low <= RF_masterTimeSize) &&
+          (startTime[membrIndx[i]] == RF_masterTime[low])) {
+        startMasterTimeIndex[membrIndx[i]] = low;
+        idxFoundFlag = TRUE;
       }
       if (idxFoundFlag == FALSE) {
         RF_nativeError("\nRF-SRC:  *** ERROR *** ");

@@ -5,10 +5,12 @@
 
 \description{
 
-Compute smoothed case-specific hazard curves (and corresponding
-cumulative hazards) from a Random Hazard Forest (RHF) object. The
-returned object is a lightweight list designed to be directly usable by
-\code{\link{plot.rhf}}.
+Compute smoothed case-specific hazard curves from a Random Hazard Forest
+(RHF) object. For counting-process fits, cumulative hazards are computed
+from the smoothed hazards. For ordinary right-censored fits, the fitted
+Nelson--Aalen cumulative hazards and Kaplan--Meier survival curves are
+retained for the requested ensemble. The returned object is a lightweight
+list designed to be directly usable by \code{\link{plot.rhf}}.
 
 }
 
@@ -36,9 +38,10 @@ smoothed.hazard.rhf(
     See \bold{Details} for definitions of \code{"loess"} and \code{"median.loess"}.
   }
 
-  \item{oob}{By default out-of-bag (OOB) values are returned for RHF
-    objects, but inbag values can be requested by setting this option
-    to \code{FALSE}.  Does not apply to RHF predict objects.}
+  \item{oob}{By default out-of-bag (OOB) values are returned for grown
+    or restored training objects. Set to \code{FALSE} for inbag values.
+    When \code{hazard.test} is available, test curves are used and this
+    argument is ignored.}
 
   \item{span}{Loess span passed to \code{\link[stats]{loess}}.}
 
@@ -68,6 +71,10 @@ Hazard curves are computed/smoothed on the grid \code{o$time.interest}.
 Smoothing is performed on the log-hazard scale: \code{log(hazard +
 eps)}, and then back-transformed to the hazard scale.
 
+Both methods support ordinary-survival test predictions made from
+covariates alone. Test outcomes are not required, and the returned
+\code{yvar} remains \code{NULL}.
+
 
 \describe{ 
 
@@ -92,7 +99,7 @@ eps)}, and then back-transformed to the hazard scale.
 
 \value{
 
-A list containing:
+An object of class \code{c("smoothed.hazard.rhf", "rhf")}, containing:
   
 \itemize{
   \item \code{id}, \code{ensemble.id}, \code{yvar}, \code{time.interest} copied from \code{o}.
@@ -105,6 +112,11 @@ A list containing:
     \item \code{hazard.test}, \code{chf.test} (test), matrices of dimension
     \code{nSubjTest x length(time.interest)}.
   }
+  \item For ordinary right-censored fits, \code{input.info} and the requested
+    \code{surv.oob}, \code{surv.inbag}, or \code{surv.test} are also retained.
+    The \code{chf.*} and \code{surv.*} components are copied unchanged from
+    \code{o}, including zero survival values, missing rows, and \code{NULL}
+    components. Only the hazard curves are smoothed.
 }
 }
 

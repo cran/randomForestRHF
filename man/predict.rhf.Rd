@@ -9,7 +9,7 @@
 
 \usage{\method{predict}{rhf}(object, newdata,  get.tree = NULL,
      block.size = 10, membership = TRUE, adaptive = TRUE,
-     seed = NULL, do.trace = FALSE,...)}
+     keep.tree.curves = TRUE, seed = NULL, do.trace = FALSE, ...)}
 
 \arguments{
 
@@ -20,7 +20,8 @@
   \item{newdata}{Test data frame. For a forest grown from ordinary
     \code{Surv(time, event)} input, \code{newdata} may be supplied in
     the same ordinary survival format using the original time and event
-    column names. For a forest grown from counting-process input,
+    column names, or with only the predictor columns. For a forest grown
+    from counting-process input,
     \code{newdata} uses \code{Surv(id, start, stop, event)} columns as
     in the training data. If omitted, the original training data are
     used and the full training forest is restored.}
@@ -28,7 +29,7 @@
 
   \item{get.tree}{Optional vector of integer indices specifying which
   trees to use for ensemble predictions. Defaults to using all trees in
-  the forest. Currently ignored, future functionality.}
+  the forest. Applies to both restoration and new-data prediction.}
 
 
   \item{block.size}{Controls how cumulative error rate is reported. To
@@ -47,6 +48,17 @@
     or inherited trim grid by the fixed value \code{0.05}, unless an
     expert-level \code{coe.trim} value is supplied through \code{...}.}
   
+
+  \item{keep.tree.curves}{Logical flag controlling retention of the
+    per-tree hazard and cumulative-hazard arrays in the returned object.
+    The default \code{TRUE} preserves these outputs, independently of the
+    setting used during fitting. With \code{FALSE},
+    \code{hazard.tree.*} and \code{chf.tree.*} are \code{NULL}, and their
+    R-side reshaping and hazard scaling are skipped. This applies to both
+    restoration and new-data prediction. Ensemble summaries are preserved.
+    Native COE aggregation reconstructs subject blocks instead of allocating
+    the full per-tree curve arrays; forest and membership-index storage remain.
+    AUC procedures that require raw tree arrays need \code{TRUE}.}
 
   \item{seed}{Negative integer specifying the random seed for
     reproducibility.}
@@ -71,10 +83,24 @@
   indicator. This gives the same test-data representation that would
   have been obtained by calling \code{convert.counting()} explicitly.
   The time and event columns must be either both present or both absent.
-  When both are absent, prediction can still return terminal membership
-  and training-derived node summaries, but case-specific test hazard and
-  cumulative-hazard trajectories are not assembled because no test
-  follow-up interval has been supplied.
+  When both are absent, prediction returns \code{surv.test} (direct
+  Kaplan--Meier survival), \code{chf.test} (direct Nelson--Aalen cumulative
+  hazard), and \code{hazard.test} (the RHF hazard estimate) over the fitted
+  forest horizon. These curves use the same trained terminal estimates
+  as prediction with supplied outcomes. The returned \code{yvar},
+  \code{risk.test}, \code{int.haz.test}, \code{int.haz.left}, and
+  \code{int.haz.right} are \code{NULL}, because no observed follow-up or
+  event indicators were supplied.
+
+  For ordinary survival, \code{surv.*} and \code{chf.*} separately average
+  terminal Kaplan--Meier and Nelson--Aalen estimates with equal weight
+  per eligible tree selected by \code{get.tree}. New-data predictions
+  use all selected trees that route the subject to a terminal node.
+  Restoration uses each training subject's inbag or OOB trees for the
+  corresponding output. Event-free terminal nodes contribute survival
+  one and cumulative hazard zero. Both curves cover the entire fitted
+  reporting grid independently of a test subject's supplied outcomes.
+  The RHF hazard and hazard-based risk calculations remain separate.
 
   Forests grown from \code{Surv(id, start, stop, event)} data retain the
   existing counting-process prediction interface. In either format,
@@ -94,7 +120,9 @@
 \value{
 An object of class \code{c("rhf", "predict", family)}. The returned list
 contains the fitted forest together with prediction summaries on the
-evaluation grid \code{time.interest}. Important components include:
+evaluation grid \code{time.interest}. Curve matrix rows follow
+\code{ensemble.id}; columns follow \code{time.interest}.
+Important components include:
 
 \itemize{
   \item \code{hazard.test}, \code{chf.test}, \code{risk.test}, and
@@ -104,6 +132,10 @@ evaluation grid \code{time.interest}. Important components include:
     \code{int.haz.oob}: out-of-bag summaries for the training data.
   \item \code{hazard.inbag}, \code{chf.inbag}, \code{risk.inbag}, and
     \code{int.haz.inbag}: in-bag summaries when available.
+  \item \code{surv.test}, \code{surv.inbag}, and \code{surv.oob}: direct
+    Kaplan--Meier ensemble survival for ordinary-survival input. The
+    corresponding \code{chf.*} components are direct Nelson--Aalen
+    ensembles. Survival components are \code{NULL} for counting-process input.
   \item \code{id}, \code{yvar}, and \code{xvar}: identifiers and processed
     outcome/predictor data used by the returned prediction object.
   \item \code{event.process} and \code{input.info}: the trained event-process
@@ -116,7 +148,15 @@ evaluation grid \code{time.interest}. Important components include:
 
 If \code{newdata} is omitted, the function restores predictions for the
 original training data using the stored forest and returns the same class of
-object.
+object. In ordinary-survival restoration, \code{surv.test} and
+\code{chf.test} are \code{NULL}. With \code{newdata}, the inbag and OOB
+\code{surv.*} and \code{chf.*} components are \code{NULL}.
+
+Availability is determined after tree selection. For ordinary survival,
+globally unavailable OOB ensembles give \code{surv.oob = NULL} and
+\code{chf.oob = NULL}. Otherwise, a subject without an eligible OOB tree
+has an \code{NA} row in both matrices. A subject without an eligible
+inbag tree has an \code{NA} row in \code{surv.inbag} and \code{chf.inbag}.
 }
 
 \author{

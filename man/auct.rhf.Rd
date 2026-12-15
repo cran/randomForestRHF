@@ -73,7 +73,10 @@ auct.rhf(
   The classical choice is \code{power = 2}.}
 
   \item{ydata}{Counting-process data frame \code{(id, start, stop, event, ...)}.
-  Required when \code{object} is a predict object that does not carry \code{id}/\code{yvar}.}
+  Required when \code{object} is a predict object that does not carry \code{id}/\code{yvar}.
+  Times use the original units. When a fitted time map is available, supplied
+  times follow the same round trip as stored outcomes to preserve ties with
+  the public time grid.}
 
   \item{winsor.q}{Optional winsorization quantile (e.g., \code{0.99})
     applied to the time weights to minimize extreme influence.}
@@ -124,6 +127,15 @@ For \code{method = "cumulative"}, using \code{marker = "cumhaz"} matches standar
 time-dependent AUCs. Using \code{marker = "hazard"} with \code{"cumulative"}
 often yields smaller AUC(t), as it targets instantaneous risk rather than cumulative risk.
 
+For ordinary right-censored fits, cumulative/dynamic AUC with
+\code{marker = "cumhaz"} (or \code{"chf"}) uses the returned \code{chf.oob}
+or \code{chf.test} directly. These matrices contain equal-weight means of
+eligible terminal-node Nelson--Aalen estimates over the fitted horizon.
+This marker is available with \code{keep.tree.curves = FALSE}; retained
+\code{chf.tree.*} arrays and hazard aggregation settings are not needed.
+Missing marker values are preserved. The \code{cumulative.marker}
+diagnostic records the public CHF field and mean aggregation.
+
 \strong{Risk-set choice.}
 When \code{method = "incident"} there are two ways to define controls at time \code{t}:
 \itemize{
@@ -145,7 +157,9 @@ When \code{bootstrap.rep > 0}, two modes are available:
         Weights the within-time AUC(t) using resampled multiplicities and recomputes Uno's time weights via a weighted KM.
   \item \emph{Refit} (\code{bootstrap.refit = TRUE}): for each replicate, resample complete subject histories with replacement,
         retaining repeated draws as separate bootstrap subjects, \emph{refit} the RHF using the original tuning parameters and
-        saved hazard/CHF configuration, and re-evaluate AUC(t). The returned per-time SEs are matched to the original
+        saved hazard/CHF configuration, and re-evaluate AUC(t). Ordinary-survival fits retain the
+        \code{Surv(time, event)} response format, so cumulative-hazard markers remain direct Nelson--Aalen
+        ensembles in each refit. The returned per-time SEs are matched to the original
         evaluation grid. For predict objects, the refit is performed using the data carried in the object; predictions are then
         recomputed for those data. This is computationally heavier but captures variability from model fitting. If every refit
         fails, the function reports the first captured failure rather than silently returning an all-\code{NA} bootstrap result.

@@ -2,12 +2,19 @@ predict.rhf.workhorse <-  function(object,
                                    newdata,
                                    get.tree = NULL,
                                    block.size = NULL,
-                                   seed = NULL,
                                    membership = FALSE,
-                                   do.trace = FALSE,
                                    adaptive = TRUE,
+                                   keep.tree.curves = TRUE,
+                                   seed = NULL,
+                                   do.trace = FALSE,
                                    ...)
 {
+  if (!is.logical(keep.tree.curves) || length(keep.tree.curves) != 1L ||
+      is.na(keep.tree.curves)) {
+    stop("'keep.tree.curves' must be a single non-missing logical value.",
+         call. = FALSE)
+  }
+  tree.curve.bits <- if (keep.tree.curves) 0L else 2^10
   ## confirm this is a rhf object
   if (!inherits(object, "rhf")) {
     stop("this function only works for objects of class 'rhf'")
@@ -152,7 +159,7 @@ predict.rhf.workhorse <-  function(object,
   }
   else {
     object.version <- as.integer(unlist(strsplit(object$version, "[.]")))
-    installed.version <- as.integer(unlist(strsplit("2.1.0", "[.]")))
+    installed.version <- as.integer(unlist(strsplit("2.2.0", "[.]")))
     minimum.version <- as.integer(unlist(strsplit("0.0.0.0", "[.]")))
     object.version.adj <- object.version[1] + (object.version[2]/10) + (object.version[3]/100)
     installed.version.adj <- installed.version[1] + (installed.version[2]/10) + (installed.version[3]/100)
@@ -205,16 +212,24 @@ predict.rhf.workhorse <-  function(object,
     ## extract test yvar (if present); already scaled to [0,1]
     yvar.newdata <- nd$yvar
     yvar.present <- nd$yvar.present
+    yvar.native <- yvar.newdata
     if (yvar.present) {
       perf.type <- get.perf(perf.type, family)
     } else {
-      ## Without start/stop/event, case-specific test ensembles cannot be
-      ## stitched across the working time grid.  Turn those outputs off, but
-      ## continue prediction so terminal membership and the training-derived
-      ## node.U/node.V tables remain available.
-      subj.newdata <- yvar.newdata <- NULL
-      ensemble <- "none"
       perf.type <- "none"
+      if (right.censored) {
+        ## Fixed covariates apply over the fitted horizon. Supply a private
+        ## interval for native stitching; these are not observed outcomes.
+        ## Keep yvar.newdata NULL and suppress interval-dependent summaries.
+        yvar.native <- matrix(0, n.newdata, length(yvar.names),
+                              dimnames = list(NULL, yvar.names))
+        yvar.native[, stop.name] <- max(event.info$time)
+      } else {
+        ## Counting-process curves require supplied follow-up intervals.
+        ## Membership and training-derived node summaries remain available.
+        subj.newdata <- NULL
+        ensemble <- "none"
+      }
     }
   }
   ##--------------------------------------------------------
@@ -227,6 +242,7 @@ predict.rhf.workhorse <-  function(object,
     ## The native code switches based on n.newdata being zero (0).  Be careful.
     n.newdata <- 0
     xvar.newdata <- yvar.newdata <-  subj.newdata  <- NULL
+    yvar.native <- NULL
     subj.newdata.output <- NULL
     ## perf type
     perf.type <- get.perf(perf.type, family)
@@ -287,6 +303,7 @@ predict.rhf.workhorse <-  function(object,
                                              2^19 + 2^18 +      ## TERM_INCG and TERM_OUTG
                                              samptype.bits),
                                   as.integer(experimental.bits +
+                                             tree.curve.bits +
                                              right.censored.bits),  ## rhf (local and experimental) option word
                                   as.integer(ntree),
                                   as.integer(object$n),
@@ -333,7 +350,7 @@ predict.rhf.workhorse <-  function(object,
                                   augmentXlist,
                                   as.integer(n.newdata),
                                   if (is.null(subj.newdata)) NULL else as.integer(subj.newdata),
-                                  if (is.null(yvar.newdata)) NULL else as.double(as.vector(data.matrix(yvar.newdata))),
+                                  if (is.null(yvar.native)) NULL else as.double(as.vector(data.matrix(yvar.native))),
                                   if (is.null(xvar.newdata)) NULL else as.double(as.vector(data.matrix(xvar.newdata))),
                                   as.integer(object$totalNodeCount),
                                   as.integer(object$leafCount),
@@ -383,6 +400,13 @@ predict.rhf.workhorse <-  function(object,
   hazard.config <- .update.coe.trim.selection(hazard.config, nativeOutput)
   nativeOutput$coeTrimIndex <- NULL
   nativeOutput$coeTrimRiskOOB <- NULL
+  ## Native aggregation is complete; omit optional curves before R processing.
+  if (!keep.tree.curves) {
+    nativeOutput$coeHazardTreeIBG <- NULL
+    nativeOutput$coeHazardTreeOOB <- NULL
+    nativeOutput$coeCHFTreeIBG <- NULL
+    nativeOutput$coeCHFTreeOOB <- NULL
+  }
   ## sample size used for the return predict object
   n.observed = ifelse(restore.mode, nrow(xvar), n.newdata)
   ## Membership targets the training observations in restore mode and
@@ -390,7 +414,7 @@ predict.rhf.workhorse <-  function(object,
   pseudo.membership <- NULL
   inbag.out <- NULL
   if (membership) {
-    expected.membership.length <- n.observed * ntree
+    expected.membership.length <- as.double(n.observed) * ntree
     if (is.null(nativeOutput$nodeMembership) ||
         length(nativeOutput$nodeMembership) != expected.membership.length) {
       stop(paste0("Invalid native nodeMembership output: expected ",
@@ -404,7 +428,7 @@ predict.rhf.workhorse <-  function(object,
     ## Bootstrap counts describe the training subjects and are meaningful
     ## on the returned object only when restoring the training forest.
     if (restore.mode) {
-      expected.inbag.length <- subj.unique.count * ntree
+      expected.inbag.length <- as.double(subj.unique.count) * ntree
       if (is.null(nativeOutput$bootstrapCount) ||
           length(nativeOutput$bootstrapCount) != expected.inbag.length) {
         stop(paste0("Invalid native bootstrapCount output: expected ",
@@ -461,7 +485,8 @@ predict.rhf.workhorse <-  function(object,
     } else {
       chf.ibg <- NULL
     }
-    if (!is.null(nativeOutput$oobEnsbNlsnAaln)) {
+    if (!is.null(nativeOutput$oobEnsbNlsnAaln) &&
+        (!right.censored || any(!is.na(nativeOutput$oobEnsbNlsnAaln)))) {
       chf.oob  <- array(nativeOutput$oobEnsbNlsnAaln, c(subj.unique.count, length(event.info$time.interest)))
     } else {
       chf.oob <- NULL
@@ -540,13 +565,13 @@ predict.rhf.workhorse <-  function(object,
     else {
       ensemble.id <- NULL
     }
-    if (!is.null(nativeOutput$ibgEnsbHazard)) {
-      hazard.tst  <- array(nativeOutput$ibgEnsbHazard, c(subj.newdata.unique.count, length(event.info$time.interest)))
+    if (!is.null(nativeOutput$tstEnsbHazard)) {
+      hazard.tst  <- array(nativeOutput$tstEnsbHazard, c(subj.newdata.unique.count, length(event.info$time.interest)))
     } else {
       hazard.tst <- NULL
     }
-    if (!is.null(nativeOutput$ibgEnsbNlsnAaln)) {
-      chf.tst  <- array(nativeOutput$ibgEnsbNlsnAaln, c(subj.newdata.unique.count, length(event.info$time.interest)))
+    if (!is.null(nativeOutput$tstEnsbNlsnAaln)) {
+      chf.tst  <- array(nativeOutput$tstEnsbNlsnAaln, c(subj.newdata.unique.count, length(event.info$time.interest)))
     } else {
       chf.tst <- NULL
     }
@@ -587,17 +612,39 @@ predict.rhf.workhorse <-  function(object,
     } else {
       int.haz.right <- NULL
     }
+    if (right.censored && !yvar.present) {
+      ## The private routing interval supplies no observed risk or W(i,r).
+      risk.tst <- int.haz.tst <- int.haz.left <- int.haz.right <- NULL
+    }
     ## We use the existing oob data structure to output the test case counts and ids.
     ttmbrCaseCt = nativeOutput$tombrCaseCt
     ttmbrCaseId = nativeOutput$tombrCaseId
+  }
+  surv.ibg <- surv.oob <- surv.tst <- NULL
+  if (right.censored) {
+    if (restore.mode) {
+      if (!is.null(nativeOutput$ibgEnsbSurvival)) {
+        surv.ibg <- array(nativeOutput$ibgEnsbSurvival,
+                          c(subj.unique.count, length(event.info$time.interest)))
+      }
+      if (!is.null(nativeOutput$oobEnsbSurvival) &&
+          any(!is.na(nativeOutput$oobEnsbSurvival))) {
+        surv.oob <- array(nativeOutput$oobEnsbSurvival,
+                          c(subj.unique.count, length(event.info$time.interest)))
+      }
+    }
+    else if (!is.null(nativeOutput$tstEnsbSurvival)) {
+      surv.tst <- array(nativeOutput$tstEnsbSurvival,
+                        c(subj.newdata.unique.count, length(event.info$time.interest)))
+    }
   }
   if (!is.null(nativeOutput$tNelsonAalen)) {
       t.chf <- vector("list", ntree)
       offset = 0
       for (i in 1:ntree) {
-        t.chf[[i]] <- matrix(nativeOutput$tNelsonAalen[(offset+1):(offset + (nativeOutput$leafCount[i] * length(event.info$time.interest)))],
+        t.chf[[i]] <- matrix(nativeOutput$tNelsonAalen[(offset+1):(offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest)))],
                                     c(nativeOutput$leafCount[i], length(event.info$time.interest)), byrow=TRUE)
-          offset = offset + (nativeOutput$leafCount[i] * length(event.info$time.interest))
+          offset = offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest))
       }
   } else {
       t.chf <- NULL
@@ -606,9 +653,9 @@ predict.rhf.workhorse <-  function(object,
       t.hazard <- vector("list", ntree)
       offset = 0
       for (i in 1:ntree) {
-        t.hazard[[i]] <- matrix(nativeOutput$tHazard[(offset+1):(offset + (nativeOutput$leafCount[i] * length(event.info$time.interest)))],
+        t.hazard[[i]] <- matrix(nativeOutput$tHazard[(offset+1):(offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest)))],
                                     c(nativeOutput$leafCount[i], length(event.info$time.interest)), byrow=TRUE)
-          offset = offset + (nativeOutput$leafCount[i] * length(event.info$time.interest))
+          offset = offset + (as.double(nativeOutput$leafCount[i]) * length(event.info$time.interest))
       }
   } else {
       t.hazard <- NULL
@@ -623,7 +670,8 @@ predict.rhf.workhorse <-  function(object,
     if (is.null(x)) {
       return(NULL)
     }
-    q <- length(event.info$time.interest)
+    ## Use double arithmetic for lengths and offsets of long native vectors.
+    q <- as.double(length(event.info$time.interest))
     leaf.count <- as.integer(nativeOutput$leafCount)
     if (length(leaf.count) != ntree || anyNA(leaf.count) || any(leaf.count < 0L)) {
       stop(paste0("Invalid native leafCount output while unpacking ",
@@ -635,7 +683,7 @@ predict.rhf.workhorse <-  function(object,
                   expected.length, " values, received ", length(x), "."))
     }
     out <- vector("list", ntree)
-    offset <- 0L
+    offset <- 0
     for (i in seq_len(ntree)) {
       tree.length <- leaf.count[i] * q
       if (tree.length > 0L) {
@@ -729,6 +777,9 @@ predict.rhf.workhorse <-  function(object,
     chf.inbag = chf.ibg,
     chf.oob   = chf.oob,
     chf.test = chf.tst,
+    surv.inbag = surv.ibg,
+    surv.oob = surv.oob,
+    surv.test = surv.tst,
     hazard.config = hazard.config,
     hazard.tree.inbag = coe.hazard.tree.ibg,
     hazard.tree.oob = coe.hazard.tree.oob,

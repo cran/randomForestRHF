@@ -145,23 +145,23 @@ get.experimental.bits  <- function(experimental.bits, trace,
   }
   experimental.bits <- bitwOr(as.integer(experimental.bits), as.integer(coe.bits))
   if (isTRUE(trace)) {
-      message(
+      cat(
           paste(
               paste0("Endpoint Estimation:  ", is.bit(experimental.bits, 0)),
               paste0("Uniform Estimation:   ", is.bit(experimental.bits, 1)),
               paste0("Uniform Head:         ", is.bit(experimental.bits, 2)),
               paste0("Uniform Tail:         ", is.bit(experimental.bits, 3)),
               sep = "\n"
-          )
+          ), "\n", sep = ""
       )
-      message(
+      cat(
           paste(
               paste0("COE Max-Robust Aggregate:  ", is.bit(experimental.bits, 7)),
               paste0("COE Median Aggregate:  ", is.bit(experimental.bits, 4)),
               paste0("COE Winsor Aggregate:  ", is.bit(experimental.bits, 5)),
               paste0("COE Mean Aggregate:    ", is.bit(experimental.bits, 6)),
               sep = "\n"
-          )
+          ), "\n", sep = ""
       )
   }
   return (experimental.bits)

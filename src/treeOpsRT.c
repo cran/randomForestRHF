@@ -68,7 +68,6 @@ void acquireTreeRT(char mode, uint treeID) {
   for (i = 1; i <= nSize; i++) {
     rootBase -> allMembrIndx[i] = i;
   }
-  SG_bsfOrder = 0;
   if ( (RF_opt & OPT_BOOT_TYP1) || (RF_opt & OPT_BOOT_TYP2)) {
     bootMembrSize = RF_bootstrapSize;
   }

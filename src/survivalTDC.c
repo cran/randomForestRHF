@@ -13,8 +13,30 @@
 #include "survivalTDC.h"
 #include "termOps.h"
 #include "shared/termBaseOps.h"
+#include "shared/terminalBaseNew.h"
 #include "shared/nrutil.h"
 #include "shared/error.h"
+static void finalizeOrdinarySurvival(TerminalSurvival *parent) {
+  uint k, q;
+  double survival, nelsonAalen;
+  if (!(SG_optLocal & SG_OPT_RIGHT_CENS)) {
+    return;
+  }
+  stackSurvival(parent);
+  q = 1;
+  survival = 1.0;
+  nelsonAalen = 0.0;
+  for (k = 1; k <= parent -> sTimeSize; k++) {
+    while ((q <= parent -> eTimeSize) &&
+           (RF_masterTime[parent -> eventTimeIndex[q]] <= RF_timeInterest[k])) {
+      survival *= 1.0 - parent -> localRatio[1][q];
+      nelsonAalen = parent -> localNelsonAalen[q];
+      q++;
+    }
+    parent -> survival[k] = survival;
+    parent -> nelsonAalen[k] = nelsonAalen;
+  }
+}
 void calculateAllTerminalNodeOutcomesTDC(char mode,
                                          uint treeID,
                                          TerminalBase  *term) {
@@ -37,7 +59,7 @@ void calculateAllTerminalNodeOutcomesTDC(char mode,
   termSuper -> oobMembrCount = 0;
   termSuper -> ibgMembrCount = 0;
   termSuper -> oobMembrIndx = uivector(1, allMembrSize);
-  termSuper -> repMembrIndx = uivector(1, allMembrSize);
+  termSuper -> repMembrIndx = uivector(1, termSuper -> repMembrCount);
   termSuper -> ibgMembrIndx = uivector(1, allMembrSize);
   oobMembrIndx = termSuper -> oobMembrIndx;
   repMembrIndx = termSuper -> repMembrIndx;
@@ -91,10 +113,11 @@ void calculateAllTerminalNodeOutcomesTDC(char mode,
       }
     }
   }
+  finalizeOrdinarySurvival(parent);
   unstackLocalHazard(parent);
   unstackLocalNelsonAalen(parent);
   unstackLocalRatio(parent);
-  unstackAtRiskAndEventCount(parent);
+  unstackAtRiskAndEventCountNew(parent);
   unstackEventTimeIndex(parent);
 }
 void getAtRiskAndEventCount(uint treeID, TerminalSurvival *parent) {
@@ -104,17 +127,13 @@ void getAtRiskAndEventCount(uint treeID, TerminalSurvival *parent) {
   uint  mtime;
   uint i, j, k;
   uint ii;
-  char eventFlag;
-  stackAtRiskAndEventCount(parent);
-  for (j = 1; j <= parent -> mTimeSize; j++) {
-    (parent -> atRiskCount)[j] = 0;
-    for (k = 1; k <= parent -> eTypeSize; k++) {
-      (parent -> eventCount)[k][j] = 0;
-    }
-  }
+  uint eventCount, low, high, mid;
   membrSize = ((Terminal *) (parent -> base)) -> repMembrCount;
   membrIndx = ((Terminal *) (parent -> base)) -> repMembrIndx;
   statusPtr = ((Node *) (parent -> base -> mate)) -> augm -> common -> yArray[RF_statusIndex];
+  uint eventCapacity = (membrSize > 0) ? membrSize : 1;
+  uint *tempEventTimeIndex = uivector(1, eventCapacity);
+  eventCount = 0;
   for (i = 1; i <= membrSize; i++) {
     ii = membrIndx[i];
     if (TRUE) {
@@ -130,49 +149,71 @@ void getAtRiskAndEventCount(uint treeID, TerminalSurvival *parent) {
         RF_nativeExit();
       }
     }
-    for (j = 1; j <= RF_masterTimeIndex[treeID][ii]; j++) {
-      (parent -> atRiskCount)[j] ++;
-    }
     if (statusPtr[ii] > 0) {
-      if (parent -> eTypeSize > 1) {
-        k = RF_eventTypeIndex[(uint) statusPtr[ii]];
-      }
-      else {
-        k = 1;
-      }
-      (parent -> eventCount)[k][RF_masterTimeIndex[treeID][ii]] ++;
+      tempEventTimeIndex[++eventCount] = mtime;
     }
   }
-  uint *tempEventTimeIndex = uivector(1, parent -> mTimeSize);
+  hpsortui(tempEventTimeIndex, eventCount);
   parent -> eTimeSize = 0;
-  i = 0;    
-  for (j = 1; j <= parent -> mTimeSize; j++) {
-    eventFlag = FALSE;
-    for (k = 1; k <= parent -> eTypeSize; k++) {
-      if ((parent -> eventCount)[k][j] > 0) {
-        eventFlag = TRUE;
-        k = parent -> eTypeSize;
-      }
-    }
-    if (eventFlag == TRUE) {
-      tempEventTimeIndex[++i] = j;        
-      (parent -> eTimeSize)++;
+  for (j = 1; j <= eventCount; j++) {
+    if ((parent -> eTimeSize == 0) ||
+        (tempEventTimeIndex[j] != tempEventTimeIndex[parent -> eTimeSize])) {
+      tempEventTimeIndex[++(parent -> eTimeSize)] = tempEventTimeIndex[j];
     }
   }
   stackEventTimeIndex(parent);
   for (j = 1; j <= parent -> eTimeSize; j++) {
     (parent -> eventTimeIndex)[j] = tempEventTimeIndex[j];
   }
-  free_uivector(tempEventTimeIndex, 1, parent -> mTimeSize);
+  free_uivector(tempEventTimeIndex, 1, eventCapacity);
+  stackAtRiskAndEventCountNew(parent);
+  for (j = 1; j <= parent -> eTimeSize; j++) {
+    (parent -> atRiskCount)[j] = 0;
+    for (k = 1; k <= parent -> eTypeSize; k++) {
+      (parent -> eventCount)[k][j] = 0;
+    }
+  }
+  if (parent -> eTimeSize > 0) {
+    for (i = 1; i <= membrSize; i++) {
+      ii = membrIndx[i];
+      mtime = RF_masterTimeIndex[treeID][ii];
+      low = 0;
+      high = parent -> eTimeSize;
+      while (low < high) {
+        mid = low + (high - low) / 2 + 1;
+        if ((parent -> eventTimeIndex)[mid] <= mtime) {
+          low = mid;
+        }
+        else {
+          high = mid - 1;
+        }
+      }
+      if (low > 0) {
+        (parent -> atRiskCount)[low] ++;
+        if (statusPtr[ii] > 0) {
+          if (parent -> eTypeSize > 1) {
+            k = RF_eventTypeIndex[(uint) statusPtr[ii]];
+          }
+          else {
+            k = 1;
+          }
+          (parent -> eventCount)[k][low] ++;
+        }
+      }
+    }
+    for (j = parent -> eTimeSize; j > 1; j--) {
+      (parent -> atRiskCount)[j - 1] += (parent -> atRiskCount)[j];
+    }
+  }
 }
 void getLocalRatio(uint treeID, TerminalSurvival *parent) {
   uint q;
   if(parent -> eTimeSize > 0) {
     stackLocalRatio(parent);
     for (q = 1; q <= parent -> eTimeSize; q++) {
-      if ((parent -> eventCount)[1][(parent -> eventTimeIndex)[q]] > 0) {
-        if ((parent -> atRiskCount)[(parent -> eventTimeIndex)[q]] >= 1) {
-          (parent -> localRatio)[1][q] = (double) ((parent -> eventCount)[1][(parent -> eventTimeIndex)[q]]) / (parent -> atRiskCount)[(parent -> eventTimeIndex)[q]];
+      if ((parent -> eventCount)[1][q] > 0) {
+        if ((parent -> atRiskCount)[q] >= 1) {
+          (parent -> localRatio)[1][q] = (double) ((parent -> eventCount)[1][q]) / (parent -> atRiskCount)[q];
         }
         else {
           RF_nativeError("\nRF-SRC:  *** ERROR *** ");
@@ -659,9 +700,10 @@ void assignAllTerminalNodeOutcomesTDC(char mode,
       }
     }
   }
+  finalizeOrdinarySurvival(parent);
   unstackLocalHazard(parent);
   unstackLocalNelsonAalen(parent);
   unstackLocalRatio(parent);
-  unstackAtRiskAndEventCount(parent);
+  unstackAtRiskAndEventCountNew(parent);
   unstackEventTimeIndex(parent);
 }

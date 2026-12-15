@@ -25,6 +25,10 @@ double   *SG_oobEnsembleCHF_;
 double   *SG_fullEnsembleCHF_;
 double   *SG_oobEnsembleHRW_;
 double   *SG_fullEnsembleHRW_;
+double   *SG_fullEnsembleSRV_;
+double   *SG_oobEnsembleSRV_;
+double  **SG_fullEnsembleSRVptr;
+double  **SG_oobEnsembleSRVptr;
 uint     *SG_ensembleID_;
 uint   *SG_termHazardTimeIndex_;
 uint   *SG_termHazardTimeCount_;
@@ -131,7 +135,6 @@ uint     SG_coeTrimSize;
 uint     SG_coeTrimIndex;
 uint    *SG_coeTrimIndex_;
 double  *SG_coeTrimRiskOOB_;
-uint     SG_bsfOrder;
 double (*updateBetaGeneric) (uint,
                              uint,
                              double,
